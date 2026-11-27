@@ -1,11 +1,12 @@
 import struct
+import zlib
 import re
 import unicodedata
 from pathlib import Path
 
 
 MAGIC = b'MARIOSMX'
-VERSION = 18
+VERSION = 19
 MODEL_NAME = 'mario_sentence_mixer.bin'
 VOWELS = frozenset('AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW'.split())
 HEADER = struct.Struct('<8sIIHHIIQ')
@@ -141,12 +142,8 @@ def write_model(path, index, audio):
         pack('Q', 0)
     header = HEADER.pack(MAGIC, VERSION, sample_rate, 1, 2,
                          len(sources), len(fingerprints), len(metadata))
-    import zstandard
-
     payload = bytes(metadata) + audio[0::2] + audio[1::2]
-    compressed = zstandard.ZstdCompressor(
-        level=zstandard.MAX_COMPRESSION_LEVEL, write_checksum=True
-    ).compress(payload)
+    compressed = zlib.compress(payload, 9)
     path = Path(path)
     temporary = path.with_suffix(path.suffix + '.tmp')
     try:
@@ -170,7 +167,12 @@ def read_model(path):
         if rate != 16000 or channels != 1 or width != 2:
             raise ValueError('Unsupported sentence-mixing audio format')
         payload = source.read()
-        if version >= 10:
+        if version >= 19:
+            try:
+                payload = zlib.decompress(payload)
+            except zlib.error as exc:
+                raise ValueError(f'Invalid compressed sentence-mixing data: {exc}') from exc
+        elif version >= 10:
             import zstandard
 
             try:

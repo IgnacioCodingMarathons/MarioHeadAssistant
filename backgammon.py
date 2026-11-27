@@ -100,6 +100,8 @@ def best_turn(state, player, level):
         ) + random.random()
 
     options = turns(state, player)
+    if level <= 2:
+        return min(range(len(options)), key=lambda index: score(options[index]))
     if try_random_move(level):
         return random.randrange(len(options))
     return max(range(len(options)), key=lambda index: score(options[index]))

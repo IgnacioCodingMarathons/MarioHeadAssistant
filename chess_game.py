@@ -42,7 +42,7 @@ def create_chess_window(QtCore, QtWidgets, on_close, say, speech_busy, autosave_
             return None
         label = board.san(candidate)
         board.push(candidate)
-        outcome = board.outcome(claim_draw=True)
+        outcome = board.outcome(claim_draw=False)
         result = None
         if outcome:
             winner = 'Draw' if outcome.winner is None else 'You won' if outcome.winner else 'Mario won'

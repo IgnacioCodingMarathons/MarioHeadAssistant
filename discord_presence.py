@@ -18,8 +18,7 @@ class DiscordPresence:
             self.clear()
             return
         try:
-            client_id = (Path(__file__).resolve().parent / 'assets' / 'discord.richpresence') \
-                .read_text(encoding='utf-8').strip()
+            client_id = (Path(__file__).resolve().parent / 'assets' / 'discord.richpresence').read_text(encoding='utf-8').strip()
         except OSError:
             client_id = ''
         if not client_id:
@@ -51,7 +50,12 @@ class DiscordPresence:
         if not self.enabled or self.client is None:
             return
         try:
-            self.client.update(details=details, state=state, start=self.started)
+            payload = {'details': details}
+            if state:
+                payload['state'] = state
+            if self.started is not None:
+                payload['start'] = self.started
+            self.client.update(**payload)
         except Exception as error:
             print(f'MarioAssistant Discord: update failed: {type(error).__name__}: {error}')
 

@@ -1,8 +1,10 @@
 import email.utils
+import hashlib
 import html
 import json
 import re
 import subprocess
+import tempfile
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -175,6 +177,30 @@ def _news_pause_tags(text):
     return re.sub(r'\.\s+', lambda match: '.\\pause=500\\ ', text)
 
 
+def _news_cache_dir():
+    path = Path(tempfile.gettempdir()) / 'marioassistant' / 'news'
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _cache_key(kind, network, title, link='', timestamp=0, audio_url=''):
+    value = '\x1f'.join(str(part or '') for part in (kind, network, title, link, timestamp, audio_url))
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()[:32]
+
+
+def _read_cache(path):
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _write_cache(path, value):
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
+    temporary.replace(path)
+
+
 def _story_details(value, title, publisher):
     if title and value[:len(title)].casefold() == title.casefold():
         remainder = value[len(title):]
@@ -329,7 +355,7 @@ def _news_language(country):
     return 'en', 'news'
 
 
-def _latest_article(network, is_location, country='', cancelled=None):
+def _latest_article(network, is_location, country='', cancelled=None, cache_dir=None):
     region = country.upper() if country else 'US'
     language, news_term = _news_language(region) if is_location else ('en', 'news')
     query = f'"{network}" {news_term}' if is_location else f'{network} news'
@@ -355,6 +381,15 @@ def _latest_article(network, is_location, country='', cancelled=None):
         title = _article_headline(item, dispatcher)
         if not title:
             continue
+        cache_path = None
+        if cache_dir is not None:
+            key = _cache_key('article', dispatcher, title, item.get('link', ''), item.get('timestamp', 0))
+            cache_path = cache_dir / f'article-{key}.json'
+            cached = _read_cache(cache_path)
+            if cached and cached.get('kind') == 'article' and cached.get('text'):
+                if not is_location or _mentions_city(network, title, item['source'], _plain_text(item['description']), cached.get('text', '')):
+                    cached['cached'] = True
+                    return cached
         parser = ArticleText()
         is_video = urllib.parse.urlsplit(item['link']).path.startswith('/video/')
         if item['link'] and not is_video:
@@ -378,12 +413,19 @@ def _latest_article(network, is_location, country='', cancelled=None):
             story['text'] = ' '.join([
                 _news_pause_tags(' '.join(skipped)), story['text'],
             ]).strip()
-            return {'kind': 'article', 'network': dispatcher,
-                    'timestamp': item['timestamp'],
-                    'language': 'es' if is_location and country in {
+            result = {'kind': 'article', 'network': dispatcher,
+                      'timestamp': item['timestamp'],
+                      'language': 'es' if is_location and country in {
                         'AR', 'BO', 'CL', 'CO', 'CR', 'DO', 'EC', 'GT', 'HN',
                         'MX', 'NI', 'PA', 'PE', 'PY', 'SV', 'UY', 'VE', 'ES',
-                    } else 'en', **story}
+                      } else 'en', 'title': story['title'], 'text': story['text'],
+                      'link': item.get('link', '')}
+            if cache_path is not None:
+                try:
+                    _write_cache(cache_path, result)
+                except OSError:
+                    pass
+            return result
         separator = ' ' if title[-1] in '.!?' else '. '
         skipped.append(f'{title}{separator}From {dispatcher}.')
     if latest_headline is not None:
@@ -433,6 +475,7 @@ def _latest_broadcast(network, local_country=''):
 
 
 def latest_news(network, mode, ffmpeg, temporary_folder, cancelled=None, *, city='', country=''):
+    cache_dir = _news_cache_dir()
     is_location = network.casefold() in ('my current location', 'current location')
     if is_location:
         network, country = _location(city, country)
@@ -445,7 +488,7 @@ def latest_news(network, mode, ffmpeg, temporary_folder, cancelled=None, *, city
     failures = []
     if mode in ('auto', 'text'):
         try:
-            article = _latest_article(network, is_location, country, cancelled)
+            article = _latest_article(network, is_location, country, cancelled, cache_dir)
             if article is not None:
                 candidates.append(article)
         except Exception as exc:
@@ -469,30 +512,48 @@ def latest_news(network, mode, ffmpeg, temporary_folder, cancelled=None, *, city
         not item.get('headlines_only', False), item['timestamp'],
     ))
     if selected['kind'] == 'broadcast':
-        folder = Path(temporary_folder)
-        folder.mkdir(parents=True, exist_ok=True)
-        downloaded = folder / 'latest-news-broadcast.bin'
-        decoded = folder / 'latest-news-broadcast.wav'
+        key = _cache_key('broadcast', selected['network'], selected['title'], timestamp=selected.get('timestamp', 0), audio_url=selected.get('audio_url', ''))
+        metadata_path = cache_dir / f'broadcast-{key}.json'
+        cached = _read_cache(metadata_path)
+        original_name = cached.get('original_file') if cached else None
+        original = cache_dir / original_name if original_name else None
+        if cached and original is not None and original.exists():
+            selected = cached
+            selected['audio_path'] = str(original)
+            selected['cached'] = True
+            if country:
+                selected['country'] = country
+            return selected
         request = urllib.request.Request(
             selected['audio_url'], headers={'User-Agent': 'MarioAssistant/1.0', 'Accept': '*/*'}
         )
-        with urllib.request.urlopen(request, timeout=20) as response, downloaded.open('wb') as output:
-            total = 0
-            while True:
-                chunk = response.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > 120_000_000:
-                    raise ValueError('News broadcast exceeded the download size limit')
-                output.write(chunk)
-        subprocess.run(
-            [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(downloaded),
-             '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', str(decoded)],
-            check=True, capture_output=True, timeout=240,
-        )
-        downloaded.unlink(missing_ok=True)
-        selected['audio_path'] = str(decoded)
+        with urllib.request.urlopen(request, timeout=20) as response:
+            content_type = response.headers.get_content_type() if response.headers else ''
+            suffix = Path(urllib.parse.urlsplit(selected['audio_url']).path).suffix.lower()
+            if not suffix or len(suffix) > 8:
+                suffix = {
+                    'audio/mpeg': '.mp3', 'audio/ogg': '.ogg', 'audio/wav': '.wav',
+                    'audio/x-wav': '.wav', 'audio/mp4': '.m4a', 'audio/aac': '.aac',
+                }.get(content_type, '.audio')
+            original_name = f'broadcast-{key}{suffix}'
+            original = cache_dir / original_name
+            with original.open('wb') as output:
+                total = 0
+                while True:
+                    chunk = response.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > 120_000_000:
+                        raise ValueError('News broadcast exceeded the download size limit')
+                    output.write(chunk)
+        selected['audio_path'] = str(original)
+        selected['original_file'] = original.name
+        selected['cache_key'] = key
+        try:
+            _write_cache(metadata_path, {key_name: value for key_name, value in selected.items() if key_name != 'audio_path'})
+        except OSError:
+            pass
     if country:
         selected['country'] = country
     return selected

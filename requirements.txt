@@ -8,7 +8,7 @@ pocketsphinx>=5.0.4
 num2words>=0.5.14
 pydub>=0.25.1
 sentence-mixing==2.0.4
+pypresence>=4.3.0
 moviepy>=1.0.3,<2
 zstandard>=0.23.0
 python-chess>=1.999
-pypresence>=4.3.0

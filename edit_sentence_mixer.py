@@ -563,11 +563,11 @@ class MixerIndexEditor(QtWidgets.QMainWindow):
             ('Ctrl+-', lambda: self.waveform.zoom(2)),
         ):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(sequence), self)
-            shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setContext(QtCore.Qt.ShortcutContext.WindowShortcut)
             shortcut.activated.connect(callback)
             self.zoom_shortcuts.append(shortcut)
         self.zoom_reset_shortcut = QtGui.QShortcut(QtGui.QKeySequence('Ctrl+Z, R'), self)
-        self.zoom_reset_shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.zoom_reset_shortcut.setContext(QtCore.Qt.ShortcutContext.WindowShortcut)
         self.zoom_reset_shortcut.activated.connect(self.waveform.reset_zoom)
         previews = QtWidgets.QHBoxLayout()
         self.button(previews, 'Play source', self.play_source)
@@ -655,7 +655,7 @@ class MixerIndexEditor(QtWidgets.QMainWindow):
         action = QtGui.QAction(label, self)
         if shortcut:
             action.setShortcut(QtGui.QKeySequence(shortcut))
-            action.setShortcutContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            action.setShortcutContext(QtCore.Qt.ShortcutContext.WindowShortcut)
         action.triggered.connect(lambda checked=False: callback())
         menu.addAction(action)
         return action
@@ -687,7 +687,7 @@ class MixerIndexEditor(QtWidgets.QMainWindow):
             ('Escape', self.stop_audio),
         ):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(sequence), self)
-            shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setContext(QtCore.Qt.ShortcutContext.WindowShortcut)
             shortcut.activated.connect(callback)
             self.experiment_shortcuts.append(shortcut)
 

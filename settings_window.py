@@ -1,4 +1,5 @@
 import math
+import importlib.util
 import random
 import threading
 import tempfile
@@ -33,6 +34,11 @@ DEFAULT_SETTINGS = {
     'song_extra_folders': [],
     'weather_city': '',
     'weather_country_code': '',
+    'preferred_news_networks': [],
+    'move_accessories_with_mario': False,
+    'use_gamemode': False,
+    'disable_coin_popups': False,
+    'vocoder_melody': 'somber',
 }
 
 
@@ -54,7 +60,10 @@ def proactivity_delay(level):
 
 def create_settings_window(
         QtCore, QtWidgets, values, changed, assets_dir=None,
-        song_extensions=None, streamable_song_extensions=None, clear_cache=None):
+        song_extensions=None, streamable_song_extensions=None, clear_cache=None,
+        reload_sentence_mixer=None, sentence_mixer_loaded=None,
+        gamemode_available=False, vocoder_melodies=None,
+        reload_vocoder_melodies=None):
     from PySide6 import QtGui
 
     window = QtWidgets.QWidget()
@@ -72,6 +81,7 @@ def create_settings_window(
             )
         except OSError:
             discord_presence_available = False
+    discord_presence_available = discord_presence_available and importlib.util.find_spec('pypresence') is not None
 
     def add_scroll_tab(page, title):
         scroll = QtWidgets.QScrollArea()
@@ -125,6 +135,7 @@ def create_settings_window(
             minigame_labels = {
                 'eye': 'Hey, I Got Something In My Eye!',
                 'tunnel': "Mario's Tunnel of Doom",
+                'moving_on_ground': 'Moving on the Ground',
             }
             selected = values.get('random_minigames', ['eye'])
             if not isinstance(selected, (list, tuple)):
@@ -286,7 +297,73 @@ def create_settings_window(
     subtitles.toggled.connect(lambda value: changed('tts_subtitles', value))
     controls['tts_subtitles'] = subtitles
     tts_layout.addWidget(subtitles)
+    for index in range(tts_layout.count() - 1, -1, -1):
+        existing = tts_layout.itemAt(index).widget()
+        if existing is not None and existing.objectName() == 'reload_sentence_mixer':
+            tts_layout.takeAt(index)
+            existing.deleteLater()
+    reload_mixer = QtWidgets.QPushButton('Reload sentence mixer data')
+    reload_mixer.setObjectName('reload_sentence_mixer')
+    reload_mixer.setMaximumWidth(240)
+    reload_mixer.setEnabled(bool(sentence_mixer_loaded and sentence_mixer_loaded()))
+    if reload_sentence_mixer is not None:
+        reload_mixer.clicked.connect(reload_sentence_mixer)
+    controls['reload_sentence_mixer'] = reload_mixer
+    tts_layout.addWidget(reload_mixer)
     add_scroll_tab(tts_page, 'TTS')
+
+    vocoder_page = QtWidgets.QWidget()
+    vocoder_layout = QtWidgets.QFormLayout(vocoder_page)
+    vocoder_layout.addRow(QtWidgets.QLabel(
+        'Choose the MIDI melody used by Vocoder Mario. The list is scanned from assets/vocoder.'
+    ))
+    vocoder_melody = QtWidgets.QComboBox()
+    vocoder_melody.setObjectName('vocoder_melody')
+    melody_items = list(vocoder_melodies or [])
+    for melody in melody_items:
+        if isinstance(melody, (tuple, list)) and len(melody) >= 2:
+            label, value = str(melody[0]), str(melody[1])
+        else:
+            value = str(melody)
+            label = Path(value).stem.replace('_', ' ').replace('-', ' ').title()
+        vocoder_melody.addItem(label, value)
+    selected_melody = str(values.get('vocoder_melody', 'somber') or 'somber')
+    selected_index = vocoder_melody.findData(selected_melody)
+    vocoder_melody.setCurrentIndex(max(0, selected_index))
+    vocoder_melody.setEnabled(bool(melody_items))
+    vocoder_melody.currentIndexChanged.connect(
+        lambda index: changed('vocoder_melody', vocoder_melody.itemData(index))
+        if index >= 0 else None
+    )
+    vocoder_layout.addRow('Melody', vocoder_melody)
+    reload_vocoder = QtWidgets.QPushButton('Reload melodies')
+    reload_vocoder.setObjectName('reload_vocoder_melodies')
+    vocoder_layout.addRow(reload_vocoder)
+    if not melody_items:
+        vocoder_layout.addRow(QtWidgets.QLabel('No MIDI files were found.'))
+    controls['vocoder_melody'] = vocoder_melody
+
+    def reload_vocoder_clicked():
+        if reload_vocoder_melodies is None:
+            return
+        refreshed = reload_vocoder_melodies()
+        blocker = QtCore.QSignalBlocker(vocoder_melody)
+        vocoder_melody.clear()
+        for melody in refreshed or ():
+            if isinstance(melody, (tuple, list)) and len(melody) >= 2:
+                label, value = str(melody[0]), str(melody[1])
+            else:
+                value = str(melody)
+                label = Path(value).stem.replace('_', ' ').replace('-', ' ').title()
+            vocoder_melody.addItem(label, value)
+        selected = str(values.get('vocoder_melody', 'somber') or 'somber')
+        selected_index = vocoder_melody.findData(selected)
+        vocoder_melody.setCurrentIndex(max(0, selected_index))
+        vocoder_melody.setEnabled(vocoder_melody.count() > 0)
+        del blocker
+
+    reload_vocoder.clicked.connect(reload_vocoder_clicked)
+    add_scroll_tab(vocoder_page, 'Vocoder')
 
     songs_page = QtWidgets.QWidget()
     songs_layout = QtWidgets.QVBoxLayout(songs_page)
@@ -378,6 +455,22 @@ def create_settings_window(
 
     clear_cache_button.clicked.connect(clear_cache_clicked)
     advanced_layout.addWidget(clear_cache_button)
+    move_accessories = QtWidgets.QCheckBox('Move accessories with Mario')
+    move_accessories.setChecked(bool(values.get('move_accessories_with_mario', False)))
+    move_accessories.stateChanged.connect(lambda state: changed('move_accessories_with_mario', bool(state)))
+    controls['move_accessories_with_mario'] = move_accessories
+    advanced_layout.addWidget(move_accessories)
+    use_gamemode = QtWidgets.QCheckBox('Use GameMode')
+    use_gamemode.setChecked(bool(values.get('use_gamemode', False)))
+    use_gamemode.setEnabled(bool(gamemode_available))
+    use_gamemode.stateChanged.connect(lambda state: changed('use_gamemode', bool(state)))
+    controls['use_gamemode'] = use_gamemode
+    advanced_layout.addWidget(use_gamemode)
+    disable_coin_popups = QtWidgets.QCheckBox('Disable MarioCoin popups')
+    disable_coin_popups.setChecked(bool(values.get('disable_coin_popups', False)))
+    disable_coin_popups.stateChanged.connect(lambda state: changed('disable_coin_popups', bool(state)))
+    controls['disable_coin_popups'] = disable_coin_popups
+    advanced_layout.addWidget(disable_coin_popups)
     advanced_layout.addStretch(1)
     add_scroll_tab(advanced_page, 'Advanced')
 
@@ -393,6 +486,52 @@ def create_settings_window(
         controls[name] = field
         weather_form.addRow(label, field)
     add_scroll_tab(weather_page, 'Weather')
+
+    news_page = QtWidgets.QWidget()
+    news_form = QtWidgets.QFormLayout(news_page)
+    news_help = QtWidgets.QLabel('Mario can watch preferred news networks and notify you when a newer article or broadcast is available.')
+    news_help.setWordWrap(True)
+    news_form.addRow(news_help)
+    news_networks = QtWidgets.QListWidget()
+    news_networks.setObjectName('preferred_news_networks')
+    configured_news = values.get('preferred_news_networks', [])
+    if not isinstance(configured_news, (list, tuple)):
+        configured_news = []
+    for network in dict.fromkeys(str(item).strip() for item in configured_news if str(item).strip()):
+        news_networks.addItem(network)
+    news_form.addRow('Preferred news networks', news_networks)
+    news_buttons = QtWidgets.QWidget()
+    news_button_layout = QtWidgets.QHBoxLayout(news_buttons)
+    news_button_layout.setContentsMargins(0, 0, 0, 0)
+    add_news = QtWidgets.QPushButton('Add network…')
+    remove_news = QtWidgets.QPushButton('Remove selected')
+    news_button_layout.addWidget(add_news)
+    news_button_layout.addWidget(remove_news)
+    news_form.addRow(news_buttons)
+
+    def save_news_networks():
+        changed('preferred_news_networks', [
+            news_networks.item(row).text().strip()
+            for row in range(news_networks.count())
+            if news_networks.item(row).text().strip()
+        ])
+
+    def add_news_network():
+        value, accepted = QtWidgets.QInputDialog.getText(window, 'Add preferred news network', 'News network:')
+        value = value.strip()
+        if accepted and value and not any(news_networks.item(row).text().casefold() == value.casefold() for row in range(news_networks.count())):
+            news_networks.addItem(value)
+            save_news_networks()
+
+    def remove_news_network():
+        row = news_networks.currentRow()
+        if row >= 0:
+            news_networks.takeItem(row)
+            save_news_networks()
+
+    add_news.clicked.connect(add_news_network)
+    remove_news.clicked.connect(remove_news_network)
+    add_scroll_tab(news_page, 'News')
 
     controls.update({
         'speech_use_one_method_only': use_one_method,
@@ -558,6 +697,9 @@ def create_settings_window(
     threading.Thread(target=check_online, daemon=True).start()
 
     def sync(name, value):
+        if name == 'sentence_mixer_loaded':
+            controls['reload_sentence_mixer'].setEnabled(bool(value))
+            return
         control = controls[name]
         blocker = QtCore.QSignalBlocker(control)
         if isinstance(control, QtWidgets.QCheckBox):

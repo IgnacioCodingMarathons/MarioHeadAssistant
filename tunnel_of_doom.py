@@ -41,7 +41,7 @@ def set_brightness(executable, values):
 def play_tunnel_of_doom(
     assets, ffmpeg, temp_dir, window, renderer, texture, qt_app, Gtk,
     start_decoder, stop_decoder, decode_first_frame, decode_last_frame,
-    video_size, video_fps, on_drop=None,
+    video_size, video_fps, on_drop=None, vocoder_midi=None,
 ):
     from desktop_support import BrightnessController
     brightness = BrightnessController(qt_app)
@@ -58,6 +58,12 @@ def play_tunnel_of_doom(
             command.extend(['-af', audio_filter])
         command.extend(['-ac', '2', '-ar', '44100', str(destination)])
         subprocess.run(command, capture_output=True, check=True)
+    if vocoder_midi is not None:
+        from vocoder_engine import apply as apply_vocoder
+        try:
+            intro_audio_path.write_bytes(apply_vocoder(intro_audio_path.read_bytes(), vocoder_midi))
+        except Exception as exc:
+            print(f'MarioAssistant vocoder: {type(exc).__name__}: {exc}', flush=True)
     intro_sound = pygame.mixer.Sound(str(intro_audio_path))
     reverse_sound = pygame.mixer.Sound(str(reversed_path))
     normal_sound = pygame.mixer.Sound(str(assets / 'cymbal.wav'))

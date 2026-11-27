@@ -8,8 +8,8 @@ from game_history import write_move_history
 
 CONNECT_FOUR_START_LINE = "\\showas=Let's-a\\let's \\hidden\\a go!"
 CONNECT_FOUR_PLAYER_TURN_LINES = (
-    'Your move!', 'Go!', r"\showas=It's-a\it's \hidden\a your turn!",
-    r'\ignorerecdpronun\Your \ignorerecdpronun\turn!',
+    'Your move!', 'Go!', 'Your turn!',
+    'Your turn!',
 )
 CONNECT_FOUR_MY_TURN_LINE = 'My turn!'
 CONNECT_FOUR_MARIO_WIN_LINE = r'\showas=Woohoo!\oh \hidden\ho! I won!'

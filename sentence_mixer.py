@@ -15,6 +15,8 @@ import uuid
 import sys
 import atexit
 import traceback
+import zlib
+import wave
 from functools import lru_cache
 from pathlib import Path
 
@@ -74,6 +76,31 @@ def phone_distance(first, second):
 
 def normalize_numbers(text):
     from num2words import num2words
+
+    roman_values = {'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}
+
+    def roman_value(value):
+        total = 0
+        previous = 0
+        for symbol in reversed(value.upper()):
+            current = roman_values[symbol]
+            total += -current if current < previous else current
+            previous = current
+        return total
+
+    def replace_roman(match):
+        value = match.group(0)
+        number = roman_value(value)
+        canonical = ''
+        for amount, symbol in ((1000, 'M'), (900, 'CM'), (500, 'D'), (400, 'CD'),
+                               (100, 'C'), (90, 'XC'), (50, 'L'), (40, 'XL'),
+                               (10, 'X'), (9, 'IX'), (5, 'V'), (4, 'IV'), (1, 'I')):
+            while number >= amount:
+                canonical += symbol
+                number -= amount
+        return num2words(roman_value(value)) if canonical == value.upper() else value
+
+    text = re.sub(r'\b[MDCLXVI]{2,}\b', replace_roman, text, flags=re.IGNORECASE)
 
     def replace_time(match):
         hour = int(match.group(1))
@@ -261,6 +288,7 @@ class LiveSentenceMixer:
         self.assets_dir = assets_dir
         self.archive_path = Path(archive_path) if archive_path else assets_dir / MODEL_NAME
         self.ffmpeg = ffmpeg
+        self.ffprobe = shutil.which('ffprobe')
         self.trust_archive = bool(trust_archive)
         self.enabled = False
         self.started = False
@@ -290,6 +318,19 @@ class LiveSentenceMixer:
         if self.enabled and not self.started:
             self.started = True
             threading.Thread(target=self._load, daemon=True).start()
+
+    def reload(self):
+        self._stop_worker()
+        self.started = False
+        self.ready = False
+        self.load_done.clear()
+        self.videos = []
+        self.phonemized_patterns = {}
+        self.indexed_pronunciations = {}
+        self.runtime_pronunciations = {}
+        self.source_time_maps = {}
+        self.audio_filler_frames = None
+        self.set_enabled(True)
 
     def _load(self):
         worker_python = self._find_free_threaded_python()
@@ -354,12 +395,32 @@ class LiveSentenceMixer:
         )).encode('utf-8')
         key = hashlib.sha256(payload).hexdigest()
         base = self.cache_dir / key
-        return base.with_suffix('.json'), base.with_suffix('.wav'), base.with_suffix('.mp4')
+        return base.with_suffix('.json'), base.with_suffix('.mkv'), base.with_suffix('.mp4')
 
     def _load_sentence_cache(self, text, with_video):
-        metadata_path, audio_path, video_path = self._sentence_cache_paths(text, with_video)
+        metadata_path, cache_path, legacy_video_path = self._sentence_cache_paths(text, with_video)
         with self.cache_lock:
             try:
+                if cache_path.is_file():
+                    metadata = self._read_mkv_metadata(cache_path)
+                    audio_data = self._extract_cached_audio(cache_path)
+                    subtitle_text = self._extract_cached_subtitle(cache_path)
+                    if subtitle_text:
+                        metadata['text'] = subtitle_text
+                    premixes_used = int(metadata.get('premixes_used', 0))
+                    if with_video:
+                        result = {
+                            'audio': audio_data,
+                            'video': cache_path,
+                            'text': metadata.get('text', ''),
+                            'phonemes': metadata.get('phonemes', ''),
+                            'premixes_used': premixes_used,
+                        }
+                    else:
+                        result = audio_data
+                    return result, premixes_used
+                audio_path = cache_path.with_suffix('.wav')
+                video_path = legacy_video_path
                 metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
                 audio_data = audio_path.read_bytes()
                 premixes_used = int(metadata.get('premixes_used', 0))
@@ -376,8 +437,76 @@ class LiveSentenceMixer:
                 else:
                     result = audio_data
                 return result, premixes_used
-            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            except (OSError, ValueError, TypeError, json.JSONDecodeError,
+                    subprocess.SubprocessError):
                 return None
+
+    def _read_mkv_metadata(self, path):
+        attachment_fd, attachment_name = tempfile.mkstemp(prefix='mario-meta-', suffix='.bin')
+        os.close(attachment_fd)
+        attachment_path = Path(attachment_name)
+        try:
+            subprocess.run(
+                [self.ffmpeg, '-v', 'error', '-y', '-dump_attachment', str(attachment_path),
+                 '-i', str(path), '-f', 'null', '-'],
+                capture_output=True, check=True, timeout=10,
+            )
+            value = json.loads(zlib.decompress(attachment_path.read_bytes()).decode('utf-8'))
+            if isinstance(value, dict):
+                return value
+        except (OSError, ValueError, zlib.error, subprocess.SubprocessError,
+                json.JSONDecodeError):
+            pass
+        finally:
+            attachment_path.unlink(missing_ok=True)
+        if not self.ffprobe:
+            return {}
+        result = subprocess.run(
+            [self.ffprobe, '-v', 'error', '-show_entries', 'format_tags=comment',
+             '-of', 'json', str(path)], capture_output=True, check=True, timeout=10,
+        )
+        payload = json.loads(result.stdout.decode('utf-8', 'replace'))
+        tags = payload.get('format', {}).get('tags', {})
+        comment = tags.get('COMMENT', tags.get('comment', ''))
+        try:
+            value = json.loads(comment) if comment else {}
+        except json.JSONDecodeError:
+            value = {}
+        return value if isinstance(value, dict) else {}
+
+    def _extract_cached_audio(self, path):
+        result = subprocess.run(
+            [self.ffmpeg, '-v', 'error', '-i', str(path), '-map', '0:a:0',
+             '-f', 'wav', 'pipe:1'], capture_output=True, check=True, timeout=30,
+        )
+        return result.stdout
+
+    def _extract_cached_subtitle(self, path):
+        try:
+            result = subprocess.run(
+                [self.ffmpeg, '-v', 'error', '-i', str(path), '-map', '0:s:0',
+                 '-f', 'srt', 'pipe:1'], capture_output=True, check=True, timeout=10,
+            )
+            lines = result.stdout.decode('utf-8', 'replace').splitlines()
+            payload = []
+            collecting = False
+            for line in lines:
+                if '-->' in line:
+                    collecting = True
+                    continue
+                if collecting and line.strip():
+                    payload.append(line)
+            return '\n'.join(payload).strip()
+        except (OSError, subprocess.SubprocessError):
+            return ''
+
+    @staticmethod
+    def _subtitle_timestamp(milliseconds):
+        milliseconds = max(1, int(milliseconds))
+        hours, remainder = divmod(milliseconds, 3_600_000)
+        minutes, remainder = divmod(remainder, 60_000)
+        seconds, millis = divmod(remainder, 1_000)
+        return f'{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}'
 
     def clear_cache(self):
         cache_root = self.cache_dir.parent
@@ -390,7 +519,7 @@ class LiveSentenceMixer:
             cache_root.mkdir(parents=True, exist_ok=True)
 
     def _save_sentence_cache(self, text, with_video, result, premixes_used, generation):
-        metadata_path, audio_path, video_path = self._sentence_cache_paths(text, with_video)
+        metadata_path, cache_path, _ = self._sentence_cache_paths(text, with_video)
         audio_data = result.get('audio') if isinstance(result, dict) else result
         if not isinstance(audio_data, (bytes, bytearray, memoryview)):
             return
@@ -399,30 +528,66 @@ class LiveSentenceMixer:
             'text': result.get('text', '') if isinstance(result, dict) else '',
             'phonemes': result.get('phonemes', '') if isinstance(result, dict) else '',
         }
-        video_temp = None
+        cache_temp = None
+        metadata_binary = None
+        subtitle_temp = None
         with self.cache_lock:
             if generation != self.cache_generation:
                 return
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            audio_temp = audio_path.with_name(f'.{audio_path.name}.{threading.get_ident()}.tmp')
-            metadata_temp = metadata_path.with_name(f'.{metadata_path.name}.{threading.get_ident()}.tmp')
+            audio_temp = self.cache_dir / f'.cache-audio-{threading.get_ident()}.wav'
             try:
                 audio_temp.write_bytes(audio_data)
+                cache_temp = cache_path.with_name(f'.{cache_path.name}.{threading.get_ident()}.tmp')
+                metadata_binary = self.cache_dir / f'.cache-metadata-{threading.get_ident()}.bin'
+                metadata_binary.write_bytes(zlib.compress(
+                    json.dumps(metadata, ensure_ascii=False, separators=(',', ':')).encode('utf-8'),
+                    level=9,
+                ))
+                subtitle_text = str(metadata.get('text', '') or '').strip()
+                with wave.open(io.BytesIO(bytes(audio_data)), 'rb') as audio_wave:
+                    duration_ms = round(audio_wave.getnframes() * 1000 / audio_wave.getframerate())
+                subtitle_temp = self.cache_dir / f'.cache-subtitle-{threading.get_ident()}.srt'
+                subtitle_temp.write_text(
+                    '1\n'
+                    f'00:00:00,000 --> {self._subtitle_timestamp(duration_ms)}\n'
+                    f'{subtitle_text}\n',
+                    encoding='utf-8',
+                )
                 if with_video:
                     source_video = result.get('video') if isinstance(result, dict) else None
                     if source_video is None or not Path(source_video).is_file():
                         return
-                    video_temp = video_path.with_name(f'.{video_path.name}.{threading.get_ident()}.tmp')
-                    shutil.copyfile(source_video, video_temp)
-                    os.replace(video_temp, video_path)
-                metadata_temp.write_text(json.dumps(metadata, ensure_ascii=False), encoding='utf-8')
-                os.replace(audio_temp, audio_path)
-                os.replace(metadata_temp, metadata_path)
+                    command = [self.ffmpeg, '-v', 'error', '-y', '-i', str(source_video),
+                               '-i', str(audio_temp), '-i', str(subtitle_temp),
+                               '-map', '0:v:0', '-map', '1:a:0', '-map', '2:0',
+                               '-c', 'copy', '-metadata',
+                               'comment=MarioAssistant binary metadata attachment',
+                               '-c:s', 'srt', '-metadata:s:s:0', 'title=Text',
+                               '-attach', str(metadata_binary),
+                               '-metadata:s:t:0', 'mimetype=application/x-marioassistant+zlib',
+                               '-metadata:s:t:0', 'filename=ihitmynose.bin',
+                               '-f', 'matroska', str(cache_temp)]
+                else:
+                    command = [self.ffmpeg, '-v', 'error', '-y', '-i', str(audio_temp),
+                               '-i', str(subtitle_temp), '-map', '0:a:0', '-map', '1:0',
+                               '-c', 'copy', '-metadata',
+                               'comment=MarioAssistant binary metadata attachment',
+                               '-c:s', 'srt', '-metadata:s:s:0', 'title=Text',
+                               '-attach', str(metadata_binary),
+                               '-metadata:s:t:0', 'mimetype=application/x-marioassistant+zlib',
+                               '-metadata:s:t:0', 'filename=ihitmynose.bin',
+                               '-f', 'matroska', str(cache_temp)]
+                subprocess.run(command, capture_output=True, check=True, timeout=60)
+                os.replace(cache_temp, cache_path)
             finally:
                 audio_temp.unlink(missing_ok=True)
-                metadata_temp.unlink(missing_ok=True)
-                if video_temp is not None:
-                    video_temp.unlink(missing_ok=True)
+                if cache_temp is not None:
+                    cache_temp.unlink(missing_ok=True)
+                if metadata_binary is not None:
+                    metadata_binary.unlink(missing_ok=True)
+                if subtitle_temp is not None:
+                    subtitle_temp.unlink(missing_ok=True)
 
     def _export_worker_pronunciations(self):
         from phoneme_dict import load_pronunciations

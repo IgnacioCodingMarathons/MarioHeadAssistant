@@ -119,6 +119,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
     score = 0
     turn = 0
     sounds_left = 0
+    blast_combo = 0
     stage = 1
     snapshots = []
     move_states = []
@@ -405,7 +406,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
         update_hand()
 
     def drop(candidate):
-        nonlocal score, sounds_left, dragging, hover, stage, background
+        nonlocal score, sounds_left, dragging, hover, stage, background, blast_combo
         available_before = sum(
             any(placement(occupied, piece, (x, y)) is not None
                 for y in range(SIZE) for x in range(SIZE))
@@ -419,7 +420,10 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
         praise = PRAISE[rank]
         score += PLACEMENT_POINTS[rank]
         if lines:
+            blast_combo += 1
             speech_queue.append("Boom!")
+            if blast_combo >= 2:
+                speech_queue.append(f'{blast_combo}-blast combo!')
         if lines:
             for square in cleared:
                 del occupied[square]
@@ -445,6 +449,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
             explosion_timer.start(340)
             board.update()
         else:
+            blast_combo = 0
             next_piece()
         speech_queue.append(praise)
         new_stage = score // 100000 + 1
@@ -527,7 +532,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
         return {
             'occupied': dict(occupied),
             'hand': [None if piece is None else (piece[0], tuple(piece[1])) for piece in hand],
-            'score': score, 'stage': stage, 'turn': turn,
+            'score': score, 'stage': stage, 'turn': turn, 'blast_combo': blast_combo,
             'snapshots': list(snapshots),
         }
 
@@ -540,7 +545,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
         redo.setEnabled(move_cursor + 1 < len(move_states) and not ending)
 
     def restore_state(state, cursor):
-        nonlocal hand, score, stage, turn, snapshots, background, move_cursor, speech_active
+        nonlocal hand, score, stage, turn, snapshots, background, move_cursor, speech_active, blast_combo
         dialogue_timer.stop()
         speech_queue.clear()
         speech_active = False
@@ -549,6 +554,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
         occupied.update(state['occupied'])
         hand = [None if piece is None else (piece[0], tuple(piece[1])) for piece in state['hand']]
         score, stage, turn = state['score'], state['stage'], state['turn']
+        blast_combo = state.get('blast_combo', 0)
         snapshots[:] = state['snapshots']
         history.clear()
         history.addItems([entry[2] for entry in snapshots])
@@ -598,7 +604,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
     def autosave():
         data = {
             "version": 1, "history": snapshots, "blocks": hand,
-            "points": score, "stage": stage, "turn": turn, "move": len(snapshots),
+            "points": score, "stage": stage, "turn": turn, "blast_combo": blast_combo, "move": len(snapshots),
             "difficulty": difficulty.value(),
             "grid": [[x, y, color] for (x, y), color in occupied.items()],
         }
@@ -614,7 +620,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
             QtWidgets.QMessageBox.warning(window, 'Autosave', str(error))
 
     def restore():
-        nonlocal hand, score, stage, turn, background
+        nonlocal hand, score, stage, turn, background, blast_combo
         data = decode_save(save_path.read_bytes())
         grid = {(int(x), int(y)): color for x, y, color in data['grid']}
         pieces = [(color, tuple(tuple(cell) for cell in shape)) if item else None
@@ -632,6 +638,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
         occupied.update(grid)
         hand = pieces
         score, stage, turn = data['points'], data['stage'], data['turn']
+        blast_combo = data.get('blast_combo', 0)
         difficulty.setValue(data['difficulty'])
         snapshots[:] = data['history']
         history.clear()
@@ -669,7 +676,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
                 return
 
     def reset():
-        nonlocal dragging, hover, score, turn, sounds_left, stage, background, ending, speech_active, loading, reward_busy, intro_complete, intro_speaking, move_states, move_cursor
+        nonlocal dragging, hover, score, turn, sounds_left, stage, background, blast_combo, ending, speech_active, loading, reward_busy, intro_complete, intro_speaking, move_states, move_cursor
         nonlocal stage_reward_pending, resume_pending
         stage_reward_pending = False
         end_timer.stop()
@@ -691,7 +698,7 @@ def create_exploding_blocks_window(QtCore, QtWidgets, on_close, play_clear_sound
         occupied.clear()
         burst.clear()
         dragging = hover = None
-        score = turn = sounds_left = 0
+        score = turn = sounds_left = blast_combo = 0
         deal()
         update_hand()
         move_states = [capture_state()]
