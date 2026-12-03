@@ -59,7 +59,11 @@ from moving_on_ground import (
     MovingOnGroundSession,
     create_moving_on_ground_window,
 )
-from discord_presence import DiscordPresence
+from maps_feature import create_maps_window
+from reload_window import create_reload_window
+import poppin_heads as poppin_heads_module
+from poppin_heads import ACTION as POPPIN_HEADS_ACTION, TITLE as POPPIN_HEADS_TITLE, create_poppin_heads_window
+from discord_rpc import DiscordPresence
 from shop import create_shop_window, run_item_code, load_items as load_shop_items
 from optilib.native_accel import pcm_envelope
 from vocoder_engine import apply as apply_vocoder
@@ -250,6 +254,7 @@ def write_save_data(path: Path, updates: dict | None = None) -> None:
     data.pop("shuffling", None)
     data.setdefault("greeting_seen", True)
     data.setdefault("mariocoins", 0)
+    data.setdefault("pegcoins", 0)
     data.setdefault("hunger", 100.0)
     data.setdefault("thirst", 100.0)
     data.setdefault("zen_mode", False)
@@ -442,12 +447,13 @@ def start_media(ffmpeg, temp_dir, video_texture, process, stop, reader, video, p
             audio_command,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
         )
+        audio_data = audio_path.read_bytes()
         if ACTIVE_VOCODER_MIDI is not None and Path(ACTIVE_VOCODER_MIDI).is_file():
             try:
-                audio_path.write_bytes(apply_vocoder(audio_path.read_bytes(), ACTIVE_VOCODER_MIDI))
+                audio_data = apply_vocoder(audio_data, ACTIVE_VOCODER_MIDI)
             except Exception as exc:
                 print(f'MarioAssistant vocoder: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
-        audio = pygame.mixer.Sound(str(audio_path))
+        audio = pygame.mixer.Sound(file=io.BytesIO(audio_data))
         audio.set_volume(MARIO_VOLUME)
     else:
         audio = pygame.mixer.Sound(buffer=bytes(4))
@@ -500,6 +506,7 @@ def create_context_menu(Gtk, menu_action, stop_only=False):
         ("Weather", "weather_query"),
         ("Wind", "wind_query"),
         ("News", "news_menu"),
+        ("Maps", "maps"),
         ("Shop", "shop"),
         ("Play a song!", "songs"),
         ("Stop music", "stop_music"),
@@ -522,6 +529,15 @@ def create_home_window(QtCore, QtGui, QtWidgets, menu_action):
     window.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
     window.resize(750, 420)
     window.setMinimumSize(600, 320)
+    window.setStyleSheet(
+        'QWidget { background: #d4d0c8; color: #000; font-family: "Tahoma"; font-size: 11px; }'
+        'QScrollArea { background: #d4d0c8; border: 2px inset #fff; }'
+        'QPushButton { background: #ece9d8; color: #000; border: 2px outset #fff; '
+        'padding: 2px; }'
+        'QPushButton:hover { background: #316ac5; color: #fff; }'
+        'QPushButton:pressed { border: 2px inset #777; background: #c8c4bc; color: #000; }'
+        'QLabel { background: transparent; }'
+    )
     layout = QtWidgets.QVBoxLayout(window)
     scroll = QtWidgets.QScrollArea()
     scroll.setWidgetResizable(True)
@@ -545,6 +561,7 @@ def create_home_window(QtCore, QtGui, QtWidgets, menu_action):
         ("Weather", "weather_query", "quench.png"),
         ("Wind", "wind_query", "quench.png"),
         ("News", "news_menu", "quench.png"),
+        ("Maps", "maps", "move.png"),
         ("Shop", "shop", "move.png"),
         ("Goodbye", "goodbye", "goodbye.png"),
     )
@@ -640,8 +657,9 @@ BOARD_GAMES = {
 }
 IM_GAME_TITLES = {'connect4_start': 'Connect-4', MOVING_ON_GROUND_EXTENDED_ACTION: MOVING_ON_GROUND_EXTENDED_TITLE, **{
     action: title for action, (title, _) in BOARD_GAMES.items()
-}, PIZZA_ACTION: PIZZA_TITLE, EXPLODING_BLOCKS_ACTION: EXPLODING_BLOCKS_TITLE}
-SOLO_IM_GAMES = (PIZZA_ACTION, EXPLODING_BLOCKS_ACTION, MOVING_ON_GROUND_EXTENDED_ACTION)
+}, PIZZA_ACTION: PIZZA_TITLE, EXPLODING_BLOCKS_ACTION: EXPLODING_BLOCKS_TITLE,
+    POPPIN_HEADS_ACTION: POPPIN_HEADS_TITLE}
+SOLO_IM_GAMES = (PIZZA_ACTION, EXPLODING_BLOCKS_ACTION, MOVING_ON_GROUND_EXTENDED_ACTION, POPPIN_HEADS_ACTION)
 
 
 def create_im_games_window(QtWidgets, menu_action, multiplayer_config, get_inventory=None):
@@ -1568,6 +1586,7 @@ def show_context_menu(Gtk, Gdk, menu_action, active_menu, stop_only=False):
             ("Weather", "weather_query"),
             ("Wind", "wind_query"),
             ("News", "news_menu"),
+            ("Maps", "maps"),
             ("Shop", "shop"),
             ("Play a song!", "songs"),
             ("Stop music", "stop_music"),
@@ -1641,6 +1660,7 @@ def create_tray_menu(QtWidgets, tray, menu_action, live_values):
         ("Weather", "weather_query"),
         ("Wind", "wind_query"),
         ("News", "news_menu"),
+        ("Maps", "maps"),
         ("Shop", "shop"),
         ("Play a song!", "songs"),
         ("Stop music", "stop_music"),
@@ -1889,15 +1909,18 @@ def run_goodbye(ffmpeg, temp_dir, window, renderer, texture, process, stop, read
              "-vn", "-af", "afade=t=in:st=0:d=0.06", "-ac", "2", "-ar", "44100", str(sound_path)],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True,
         )
-        if ACTIVE_VOCODER_MIDI is not None and Path(ACTIVE_VOCODER_MIDI).is_file():
-            try:
-                sound_path.write_bytes(apply_vocoder(sound_path.read_bytes(), ACTIVE_VOCODER_MIDI))
-            except Exception as exc:
-                print(f'MarioAssistant vocoder: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
         PREPARED_GOODBYE_AUDIO = sound_path.read_bytes()
         PREPARED_GOODBYE_FIRST = decode_first_frame(ffmpeg, video)
         PREPARED_GOODBYE_LAST = decode_last_frame(ffmpeg, video)
-    sound = pygame.mixer.Sound(buffer=PREPARED_GOODBYE_AUDIO)
+    goodbye_audio = PREPARED_GOODBYE_AUDIO
+    if ACTIVE_VOCODER_MIDI is not None and Path(ACTIVE_VOCODER_MIDI).is_file():
+        try:
+            goodbye_audio = apply_vocoder(
+                goodbye_audio, ACTIVE_VOCODER_MIDI, advance=False
+            )
+        except Exception as exc:
+            print(f'MarioAssistant vocoder: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+    sound = pygame.mixer.Sound(file=io.BytesIO(goodbye_audio))
     first = PREPARED_GOODBYE_FIRST
     texture.update(compose(first) if compose is not None else first)
     process, frames, stop, reader = start_decoder(ffmpeg, video)
@@ -2070,6 +2093,7 @@ def main() -> None:
         pet_drops.append((filename, side))
     last_pet_save = time.monotonic()
     mariocoins = int(initial_save.get("mariocoins", 0))
+    pegcoins = int(initial_save.get("pegcoins", 0))
     inventory = dict(initial_save.get("inventory", {})) if isinstance(initial_save.get("inventory", {}), dict) else {}
     available_vocoder_midis = vocoder_midi_files()
     vocoder_by_stem = {path.stem.casefold(): path for path in available_vocoder_midis}
@@ -2113,6 +2137,7 @@ def main() -> None:
         "current_video": "",
         "next_video": None,
         "mariocoins": mariocoins,
+        "pegcoins": pegcoins,
         "inventory": inventory,
         "zen_mode": zen_mode,
         "super_zen_mode": super_zen_mode,
@@ -2164,6 +2189,7 @@ def main() -> None:
     frame_surface = None
     frame_dirty = False
     restart_after_exception = False
+    restart_requested = False
     try:
         preparing_surface = pygame.Surface(WINDOW_SIZE)
         preparing_surface.fill((0, 0, 0))
@@ -2182,13 +2208,6 @@ def main() -> None:
              '-vn', '-af', 'afade=t=in:st=0:d=0.06', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', str(goodbye_audio_path)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
         )
-        if ACTIVE_VOCODER_MIDI is not None and Path(ACTIVE_VOCODER_MIDI).is_file():
-            try:
-                goodbye_audio_path.write_bytes(apply_vocoder(
-                    goodbye_audio_path.read_bytes(), ACTIVE_VOCODER_MIDI, advance=False
-                ))
-            except Exception as exc:
-                print(f'MarioAssistant vocoder: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
         PREPARED_GOODBYE_AUDIO = goodbye_audio_path.read_bytes()
         PREPARED_GOODBYE_FIRST = decode_first_frame(ffmpeg, ASSETS / 'okbyebye.mp4')
         PREPARED_GOODBYE_LAST = decode_last_frame(ffmpeg, ASSETS / 'okbyebye.mp4')
@@ -2733,12 +2752,13 @@ def main() -> None:
              "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(audio_path)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
         )
+        initial_audio_data = audio_path.read_bytes()
         if ACTIVE_VOCODER_MIDI is not None and Path(ACTIVE_VOCODER_MIDI).is_file():
             try:
-                audio_path.write_bytes(apply_vocoder(audio_path.read_bytes(), ACTIVE_VOCODER_MIDI))
+                initial_audio_data = apply_vocoder(initial_audio_data, ACTIVE_VOCODER_MIDI)
             except Exception as exc:
                 print(f'MarioAssistant vocoder: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
-        audio = pygame.mixer.Sound(str(audio_path))
+        audio = pygame.mixer.Sound(file=io.BytesIO(initial_audio_data))
 
         def mario_is_speaking():
             return (
@@ -3211,6 +3231,8 @@ def main() -> None:
         song_entries = []
         voice_commands_window = None
         say_anything_window = None
+        maps_window = None
+        maps_route = [None]
         debug_window = None
         debug_update = None
         last_debug_schedule_update = 0.0
@@ -3411,6 +3433,218 @@ def main() -> None:
         settings_window = None
         settings_sync = None
         settings_changes = []
+        reload_window = None
+
+        reload_entries = (
+            ('Games', 'Connect-4', 'game_connect4'),
+            ('Games', 'Snakes and Ladders', 'game_snakes'),
+            ('Games', 'Tic-Tac-Toe', 'game_tic'),
+            ('Games', 'Backgammon', 'game_backgammon'),
+            ('Games', 'Checkers', 'game_checkers'),
+            ('Games', 'Chess', 'game_chess'),
+            ('Games', 'Go', 'game_go'),
+            ('Games', 'Battleship', 'game_battleship'),
+            ('Games', "Mario's Pizza Pie Challenge", 'game_pizza'),
+            ('Games', "Mario's Exploding Blocks", 'game_blocks'),
+            ('Games', "Mario's Poppin' Some Heads!", 'game_poppin'),
+            ('Games', 'Moving on the Ground', 'game_moving'),
+            ('Games', "Mario's Tunnel of Doom", 'game_tunnel'),
+            ('Features', 'Sentence Mixer Data', 'feature_sentence_mixer'),
+            ('Features', 'Songs', 'feature_songs'),
+            ('Features', 'Shop Items', 'feature_shop'),
+            ('Features', 'Vocoder Melodies', 'feature_vocoder'),
+            ('Features', 'Maps', 'feature_maps'),
+            ('Features', 'News', 'feature_news'),
+            ('Features', 'Weather', 'feature_weather'),
+            ('Features', 'Pet Care', 'feature_pet_care'),
+            ('Features', 'Settings', 'feature_settings'),
+            ('System', "Mario's Optilib", 'optilib'),
+            ('System', 'Discord Rich Presence', 'discord_rpc'),
+            ('System', 'Reload menu', 'reload_window'),
+            ('System', 'MarioAssistant', 'marioassistant'),
+        )
+
+        def close_reload_target(target):
+            if target is None:
+                return
+            try:
+                target.close()
+            except (AttributeError, RuntimeError):
+                try:
+                    target.hide()
+                except (AttributeError, RuntimeError):
+                    pass
+
+        def reload_python_module(name):
+            module = sys.modules.get(name)
+            return importlib.reload(module) if module is not None else importlib.import_module(name)
+
+        def reload_component(key):
+            nonlocal connect4_window, moving_game, maps_window, songs_window, song_entries
+            nonlocal shop_window, care_window, care_update, settings_window, settings_sync
+            nonlocal weather_service, restart_requested, discord_presence, reload_window
+            board_specs = {
+                'game_snakes': ('snakes_and_ladders', 'snakes_and_ladders',
+                                'create_snakes_and_ladders_window', 'TITLE',
+                                'create_snakes_and_ladders_window'),
+                'game_tic': ('tic_tac_toe', 'tic_tac_toe',
+                             'create_tic_tac_toe_window', 'TITLE',
+                             'create_tic_tac_toe_window'),
+                'game_backgammon': ('backgammon', 'backgammon',
+                                    'create_backgammon_window', None,
+                                    'create_backgammon_window'),
+                'game_checkers': ('checkers', 'checkers',
+                                  'create_checkers_window', None,
+                                  'create_checkers_window'),
+                'game_chess': ('chess_game', 'chess',
+                               'create_chess_window', None, 'create_chess_window'),
+                'game_go': ('go_game', 'go', 'create_go_window', None,
+                            'create_go_window'),
+                'game_battleship': ('battleship', 'battleship',
+                                    'create_battleship_window', 'TITLE',
+                                    'create_battleship_window'),
+            }
+            if key in board_specs:
+                module_name, action, factory_name, title_name, global_name = board_specs[key]
+                close_reload_target(board_game_windows.pop(action, None))
+                module = reload_python_module(module_name)
+                factory = getattr(module, factory_name)
+                old_title = BOARD_GAMES[action][0]
+                title = getattr(module, title_name) if title_name else old_title
+                BOARD_GAMES[action] = (title, factory)
+                IM_GAME_TITLES[action] = title
+                globals()[global_name] = factory
+                return
+            if key == 'game_connect4':
+                close_reload_target(connect4_window)
+                connect4_window = None
+                module = reload_python_module('connect_four')
+                globals()['CONNECT_FOUR_DIALOGUE'] = module.CONNECT_FOUR_DIALOGUE
+                globals()['create_connect_four_history_window'] = module.create_connect_four_window
+                connect4_line_cache.clear()
+                connect4_lines_prepared[0] = False
+                return
+            special_games = {
+                'game_pizza': ('pizza_challenge', PIZZA_ACTION, 'create_pizza_window',
+                               'PIZZA_TITLE', 'TITLE'),
+                'game_blocks': ('exploding_blocks', EXPLODING_BLOCKS_ACTION,
+                                'create_exploding_blocks_window',
+                                'EXPLODING_BLOCKS_TITLE', 'TITLE'),
+                'game_poppin': ('poppin_heads', POPPIN_HEADS_ACTION,
+                                'create_poppin_heads_window',
+                                'POPPIN_HEADS_TITLE', 'TITLE'),
+            }
+            if key in special_games:
+                module_name, action, factory_name, title_global, title_attr = special_games[key]
+                close_reload_target(board_game_windows.pop(action, None))
+                module = reload_python_module(module_name)
+                globals()[factory_name] = getattr(module, factory_name)
+                globals()[title_global] = getattr(module, title_attr)
+                IM_GAME_TITLES[action] = getattr(module, title_attr)
+                return
+            if key == 'game_moving':
+                moving_game = None
+                module = reload_python_module('moving_on_ground')
+                for name in ('MovingOnGroundSession', 'create_moving_on_ground_window'):
+                    globals()[name] = getattr(module, name)
+                return
+            if key == 'game_tunnel':
+                globals()['play_tunnel_of_doom'] = reload_python_module(
+                    'tunnel_of_doom'
+                ).play_tunnel_of_doom
+                return
+            if key == 'feature_sentence_mixer':
+                mixer_was_enabled = sentence_mixer.enabled
+                sentence_mixer.reload()
+                if not mixer_was_enabled:
+                    sentence_mixer.set_enabled(False)
+                connect4_line_cache.clear()
+                connect4_lines_prepared[0] = False
+                return
+            if key == 'discord_rpc':
+                was_enabled = discord_presence.enabled
+                discord_presence.clear()
+                module = reload_python_module('discord_rpc')
+                discord_presence = module.DiscordPresence()
+                discord_presence.set_enabled(was_enabled)
+                return
+            if key == 'reload_window':
+                close_reload_target(reload_window)
+                reload_window = None
+                module = reload_python_module('reload_window')
+                globals()['create_reload_window'] = module.create_reload_window
+                return
+            if key == 'feature_songs':
+                close_reload_target(songs_window)
+                songs_window = None
+                song_entries = []
+                return
+            if key == 'feature_shop':
+                close_reload_target(shop_window)
+                shop_window = None
+                module = reload_python_module('shop')
+                globals()['create_shop_window'] = module.create_shop_window
+                globals()['run_item_code'] = module.run_item_code
+                globals()['load_shop_items'] = module.load_items
+                return
+            if key == 'feature_vocoder':
+                reload_vocoder_melodies()
+                return
+            if key == 'feature_maps':
+                close_reload_target(maps_window)
+                maps_window = None
+                globals()['create_maps_window'] = reload_python_module(
+                    'maps_feature'
+                ).create_maps_window
+                return
+            if key == 'feature_news':
+                module = reload_python_module('news_service')
+                globals()['display_network_name'] = module.display_network_name
+                globals()['latest_news'] = module.latest_news
+                news_watch_seen.clear()
+                return
+            if key == 'feature_weather':
+                module = reload_python_module('weather_service')
+                globals()['WeatherService'] = module.WeatherService
+                globals()['weather_failure_message'] = module.weather_failure_message
+                weather_service = module.WeatherService(
+                    preferences['weather_city'], preferences['weather_country_code']
+                )
+                return
+            if key == 'feature_pet_care':
+                close_reload_target(care_window)
+                care_window = None
+                care_update = None
+                module = reload_python_module('pet_care')
+                globals()['create_pet_care_window'] = module.create_pet_care_window
+                return
+            if key == 'feature_settings':
+                close_reload_target(settings_window)
+                settings_window = None
+                settings_sync = None
+                module = reload_python_module('settings_window')
+                for name in ('create_settings_window', 'random_delay', 'idle_delay',
+                             'proactivity_delay'):
+                    globals()[name] = getattr(module, name)
+                return
+            if key == 'optilib':
+                module = reload_python_module('optilib.native_accel')
+                globals()['pcm_envelope'] = module.pcm_envelope
+                tracker_module = reload_python_module('accessory_tracker')
+                render_module = reload_python_module('accessory_render')
+                vocoder_module = reload_python_module('vocoder_engine')
+                globals()['AccessoryTracker'] = tracker_module.AccessoryTracker
+                globals()['build_accessory_overlay'] = render_module.build_accessory_overlay
+                globals()['apply_vocoder'] = vocoder_module.apply
+                return
+            if key == 'marioassistant':
+                restart_requested = True
+                if moving_game is not None:
+                    moving_game.cancel()
+                    moving_game = None
+                finish_requested_action()
+                menu_action[0] = 'goodbye'
+
         wake_sensitivity_restart_at = None
         eye_manual = False
         move_tween = None
@@ -3455,6 +3689,9 @@ def main() -> None:
             elif action == EXPLODING_BLOCKS_ACTION:
                 game_title = EXPLODING_BLOCKS_TITLE
                 game_window = board_game_windows.get(EXPLODING_BLOCKS_ACTION)
+            elif action == POPPIN_HEADS_ACTION:
+                game_title = POPPIN_HEADS_TITLE
+                game_window = board_game_windows.get(POPPIN_HEADS_ACTION)
             elif action in (MOVING_ON_GROUND_ACTION, MOVING_ON_GROUND_EXTENDED_ACTION):
                 game_title = (MOVING_ON_GROUND_EXTENDED_TITLE
                               if action == MOVING_ON_GROUND_EXTENDED_ACTION
@@ -3896,6 +4133,18 @@ def main() -> None:
                     elif event.type == pygame.DROPFILE:
                         queue_pet_drop(event.file)
                     elif event.type == pygame.KEYDOWN:
+                        live_modifiers = getattr(event, 'mod', 0) | pygame.key.get_mods()
+                        control_held = bool(live_modifiers & pygame.KMOD_CTRL) or any(
+                            key in voice_keys_down for key in voice_control_keys
+                        )
+                        shift_held = bool(live_modifiers & pygame.KMOD_SHIFT) or any(
+                            key in voice_keys_down for key in voice_shift_keys
+                        )
+                        if ((event.key == pygame.K_r
+                             or getattr(event, 'unicode', '').casefold() == 'r')
+                                and control_held and shift_held):
+                            menu_action[0] = 'reload_menu'
+                            continue
                         if moving_game is not None and moving_game.prompt_active:
                             key_result = moving_game.press(event.key)
                             if key_result is not None:
@@ -4316,13 +4565,16 @@ def main() -> None:
                                     and selected_action[:-6] in BOARD_GAMES)
                 if watch_board_game:
                     selected_action = selected_action[:-6]
-                if voice_silence_mode and not voice_request_pending and selected_action != "goodbye":
+                if (voice_silence_mode and not voice_request_pending
+                        and selected_action not in ("goodbye", "reload_menu")):
                     selected_action = None
                 if requested_action["active"] and selected_action is not None:
                     if selected_action not in (
-                            "quench_hunger", "quench_thirst", "stop", "stop_music"):
+                            "quench_hunger", "quench_thirst", "stop", "stop_music",
+                            "reload_menu"):
                         selected_action = None
-                if moving_game is not None and selected_action not in (None, "stop"):
+                if moving_game is not None and selected_action not in (
+                        None, "stop", "reload_menu"):
                     selected_action = None
                 if selected_action == "stop":
                     proactive_sequence[0] = None
@@ -4348,8 +4600,44 @@ def main() -> None:
                         finish_requested_action()
                     if voice_request_active:
                         finish_voice_request()
+                elif selected_action == "reload_menu":
+                    if reload_window is None or not reload_window.isVisible():
+                        reload_window = create_reload_window(
+                            QtCore, QtWidgets, reload_entries, reload_component
+                        )
+                    reload_window.showNormal()
+                    reload_window.raise_()
+                    reload_window.activateWindow()
+                    qt_app.processEvents()
                 elif selected_action is not None and not requested_action["active"]:
-                    if selected_action == "news_menu":
+                    if selected_action == "maps":
+                        if maps_window is None:
+                            def maps_ready(route):
+                                maps_route[0] = route
+                                menu_action[0] = 'maps_ride'
+
+                            maps_window = create_maps_window(QtCore, QtWidgets, maps_ready)
+                        maps_window.show()
+                        maps_window.raise_()
+                        maps_window.activateWindow()
+                        selected_action = None
+                    elif selected_action == "maps_ride":
+                        route = maps_route[0]
+                        maps_route[0] = None
+                        if route:
+                            instructions = list(route.get('instructions') or ())
+                            sentence_mixer.set_enabled(True)
+                            begin_requested_action('maps_ride', waiting=True)
+                            distance = route.get('distance_m', 0) / 1000
+                            duration = round(route.get('duration_s', 0) / 60)
+                            ride_text = "Let's ride! \\pause=500\\ " + ' \\pause=500\\ '.join(instructions)
+                            ride_text += (
+                                f' \\pause=500\\ You will travel about {distance:.1f} kilometers. '
+                                f'The ride should take around {duration} minutes.'
+                            )
+                            speak_mario_text(ride_text)
+                        selected_action = None
+                    elif selected_action == "news_menu":
                         dialog = QtWidgets.QDialog()
                         dialog.setWindowTitle("THE NEWWWWSSSWSSSS??!?!?!")
                         dialog.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
@@ -4390,15 +4678,15 @@ def main() -> None:
                         "hello", "speak", "voice_unrecognized", "voice_apology", "ohsorry",
                         "goodbye", "time_query", "date_query", "weather_query", "wind_query",
                         "volume_query", "eject_cd", "move", "songs", "random_song", "news_menu",
-                        "connect4_start", "connect4_watch", *BOARD_GAMES, *SOLO_IM_GAMES,
+                        "connect4_start", "connect4_watch", "maps_ride", *BOARD_GAMES, *SOLO_IM_GAMES,
                     )
                     is_requested_action = (
                         selected_action in requested_action_names
-                        or selected_action.startswith("simon_says:")
-                        or selected_action.startswith("news_query:")
-                        or selected_action.startswith("song_query:")
-                        or selected_action.startswith("cd_track:")
-                        or selected_action.startswith("volume_")
+                        or (selected_action is not None and selected_action.startswith("simon_says:"))
+                        or (selected_action is not None and selected_action.startswith("news_query:"))
+                        or (selected_action is not None and selected_action.startswith("song_query:"))
+                        or (selected_action is not None and selected_action.startswith("cd_track:"))
+                        or (selected_action is not None and selected_action.startswith("volume_"))
                     )
                     if is_requested_action:
                         begin_requested_action(
@@ -4714,7 +5002,7 @@ def main() -> None:
                     for auxiliary in (settings_window, minigames_window, im_games_window,
                                      connect4_window, *board_game_windows.values(), songs_window,
                                      shop_window, debug_window, care_window, voice_commands_window,
-                                     say_anything_window):
+                                     say_anything_window, reload_window):
                         if auxiliary is not None:
                             auxiliary.hide()
                     goodbye_completed = run_goodbye(
@@ -5249,6 +5537,109 @@ def main() -> None:
                     game_window.raise_()
                     game_window.activateWindow()
                     game_window.reset_game()
+                elif selected_action == POPPIN_HEADS_ACTION:
+                    game_window = board_game_windows.get(POPPIN_HEADS_ACTION)
+                    if game_window is None:
+                        def peggle_closed():
+                            if requested_action.get('name') == POPPIN_HEADS_ACTION:
+                                finish_requested_action()
+
+                        def change_peggle_coins(amount):
+                            nonlocal pegcoins, last_pet_save
+                            previous = pegcoins
+                            pegcoins = max(0, pegcoins + int(amount))
+                            live_values['pegcoins'] = pegcoins
+                            write_save_data(save_path, {'pegcoins': pegcoins, **pet.snapshot()})
+                            last_pet_save = time.monotonic()
+                            if amount > 0:
+                                show_coin_change(QtCore, QtWidgets, previous, pegcoins)
+
+                        def award_peggle_loss(score):
+                            nonlocal mariocoins
+                            reward = max(0, math.floor(int(score) / 1.75))
+                            if reward <= 0:
+                                return
+                            previous = mariocoins
+                            mariocoins += reward
+                            live_values['mariocoins'] = mariocoins
+                            write_save_data(save_path, {
+                                'mariocoins': mariocoins, 'pegcoins': pegcoins,
+                                **pet.snapshot(),
+                            })
+                            show_coin_change(QtCore, QtWidgets, previous, mariocoins)
+
+                        poppin_sounds = {}
+                        previous_mixer_enabled = sentence_mixer.enabled
+                        sentence_mixer.set_enabled(True)
+                        poppin_lines = []
+                        for sound_name, line in poppin_heads_module.SOUND_LINES:
+                            if sound_name == 'pong':
+                                variant_count = max(1, sentence_mixer.variant_count('pong'))
+                                poppin_lines.extend(
+                                    (f'pong-{variant}', rf'\wvariant={variant}\Pong!')
+                                    for variant in range(variant_count)
+                                )
+                            else:
+                                poppin_lines.append((sound_name, line))
+                        poppin_lines = tuple(poppin_lines)
+                        mixing_progress = QtWidgets.QProgressDialog(
+                            'Preparing Mario dialogue…', '', 0, len(poppin_lines)
+                        )
+                        mixing_progress.setWindowTitle('Preparing game')
+                        mixing_progress.setCancelButton(None)
+                        mixing_progress.setWindowFlag(
+                            QtCore.Qt.WindowType.WindowStaysOnTopHint, True
+                        )
+                        mixing_progress.setWindowModality(
+                            QtCore.Qt.WindowModality.ApplicationModal
+                        )
+                        mixing_progress.setMinimumDuration(0)
+                        mixing_progress.setAutoClose(False)
+                        mixing_progress.setValue(0)
+                        mixing_progress.show()
+                        try:
+                            for index, (sound_name, line) in enumerate(poppin_lines, 1):
+                                mixing_progress.setLabelText(
+                                    f'Mixing “{line}” ({index}/{len(poppin_lines)})…'
+                                )
+                                QtWidgets.QApplication.processEvents()
+                                try:
+                                    mixed_sound = sentence_mixer.mix(
+                                        line, with_video=False, cache=True
+                                    )
+                                    if mixed_sound:
+                                        sound_path = Path(temp_dir.name) / f'poppin-heads-{sound_name}.wav'
+                                        sound_path.write_bytes(mixed_sound)
+                                        poppin_sounds[sound_name] = sound_path
+                                        if sound_name == 'pong-0':
+                                            poppin_sounds['pong'] = sound_path
+                                except Exception as error:
+                                    print(
+                                        f'MarioAssistant Poppin Heads: “{line}” preparation failed: '
+                                        f'{type(error).__name__}: {error}',
+                                        file=sys.stderr,
+                                        flush=True,
+                                    )
+                                mixing_progress.setValue(index)
+                                QtWidgets.QApplication.processEvents()
+                        finally:
+                            sentence_mixer.set_enabled(previous_mixer_enabled)
+                            mixing_progress.close()
+
+                        game_window = create_poppin_heads_window(
+                            QtCore, QtWidgets, peggle_closed, change_peggle_coins,
+                            lambda: pegcoins, save_path.parent / 'poppinheads.win',
+                            award_peggle_loss,
+                            kaching_sound=ASSETS / 'kaching.wav',
+                            get_vocoder_midi=(
+                                lambda: ACTIVE_VOCODER_MIDI if vocoder_enabled() else None
+                            ),
+                            prepared_sounds=poppin_sounds,
+                        )
+                        board_game_windows[POPPIN_HEADS_ACTION] = game_window
+                    game_window.show()
+                    game_window.raise_()
+                    game_window.activateWindow()
                 elif selected_action in BOARD_GAMES:
                     game_window = board_game_windows.get(selected_action)
                     if game_window is None:
@@ -7008,6 +7399,11 @@ def main() -> None:
         temp_dir.cleanup()
         if goodbye_completed:
             play_information_sound(QtWidgets)
+    if restart_requested:
+        os.execv(
+            sys.executable,
+            [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+        )
     if restart_after_exception:
         main()
 

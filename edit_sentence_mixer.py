@@ -151,17 +151,13 @@ def premix_list_label(premix):
 def edited_word(all_matches_text, start, end, rows, duration, rate):
     matches = []
     for line in all_matches_text.splitlines():
-        line = line.strip().lower().replace("'", '')
+        line = line.strip()
         if not line:
             continue
-        match_words = re.findall(r'[a-z]+', line)
-        if not match_words or re.sub(r'[a-z]+|[\s,]+', '', line):
-            raise ValueError('Each All matches item must contain one or more words.')
-        match = ' '.join(match_words)
-        if match not in matches:
-            matches.append(match)
+        if line not in matches:
+            matches.append(line)
     if not matches:
-        raise ValueError('Add at least one word or phrase to All matches.')
+        raise ValueError('Add at least one non-empty item to All matches.')
     text, aliases = matches[0], matches[1:]
     if not math.isfinite(start) or not math.isfinite(end):
         raise ValueError('Word timings must be finite numbers.')
@@ -598,7 +594,7 @@ class MixerIndexEditor(QtWidgets.QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         form = QtWidgets.QFormLayout()
         self.alias_text = QtWidgets.QPlainTextEdit()
-        self.alias_text.setPlaceholderText('One match per line; each match must contain one or more words')
+        self.alias_text.setPlaceholderText('One non-empty match per line; any text is accepted')
         self.alias_text.setMaximumHeight(78)
         self.alias_text.textChanged.connect(self.form_changed)
         form.addRow('All matches', self.alias_text)

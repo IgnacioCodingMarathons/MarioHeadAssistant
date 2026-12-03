@@ -24,10 +24,10 @@ def _fleet():
     for name, length in SHIPS:
         while True:
             horizontal = random.choice((True, False))
-            x = random.randrange(SIZE if horizontal else SIZE - length + 1)
-            y = random.randrange(SIZE - length + 1 if horizontal else SIZE)
+            x = random.randrange(SIZE - length + 1 if horizontal else SIZE)
+            y = random.randrange(SIZE if horizontal else SIZE - length + 1)
             cells = {(x + offset, y) if horizontal else (x, y + offset) for offset in range(length)}
-            if cells.isdisjoint(occupied):
+            if len(cells) == length and cells.isdisjoint(occupied):
                 occupied |= cells
                 ships.append({'name': name, 'cells': cells, 'hits': set()})
                 break
@@ -43,7 +43,44 @@ def _fleet_data(fleet):
 
 
 def _restore_fleet(data):
-    return [{'name': item['name'], 'cells': {tuple(cell) for cell in item['cells']}, 'hits': {tuple(cell) for cell in item['hits']} } for item in data]
+    fleet = [{'name': item['name'], 'cells': {tuple(cell) for cell in item['cells']}, 'hits': {tuple(cell) for cell in item['hits']}} for item in data]
+    if not _valid_fleet(fleet):
+        raise ValueError('Invalid Battleship fleet data')
+    return fleet
+
+
+def _valid_fleet(fleet):
+    expected = dict(SHIPS)
+    occupied = set()
+    if len(fleet) != len(SHIPS):
+        return False
+    if {ship.get('name') for ship in fleet} != set(expected):
+        return False
+    for ship in fleet:
+        name = ship.get('name')
+        cells = set(ship.get('cells', ()))
+        hits = set(ship.get('hits', ()))
+        length = expected.get(name)
+        if length is None or len(cells) != length or not hits.issubset(cells):
+            return False
+        if any(not isinstance(cell, tuple) or len(cell) != 2 or
+               not (0 <= int(cell[0]) < SIZE and 0 <= int(cell[1]) < SIZE)
+               for cell in cells):
+            return False
+        xs = {cell[0] for cell in cells}
+        ys = {cell[1] for cell in cells}
+        if len(xs) == 1:
+            ordered = sorted(cell[1] for cell in cells)
+        elif len(ys) == 1:
+            ordered = sorted(cell[0] for cell in cells)
+        else:
+            return False
+        if ordered != list(range(ordered[0], ordered[0] + length)):
+            return False
+        if occupied.intersection(cells):
+            return False
+        occupied.update(cells)
+    return True
 
 
 def _ship_at(fleet, cell):
@@ -51,7 +88,7 @@ def _ship_at(fleet, cell):
 
 
 def _remaining(fleet):
-    return sum(1 for ship in fleet if ship['hits'] != ship['cells'])
+    return sum(1 for ship in fleet if not ship['cells'].issubset(ship['hits']))
 
 
 def _register_hit(fleet, cell):
@@ -188,7 +225,14 @@ def create_battleship_window(QtCore, QtWidgets, on_close, say, speech_busy, auto
             button.setStyleSheet(f'background:{color}; border:1px solid #111827;')
             button.setText('✕' if hit else '')
             button.setEnabled(active and not watch and player_turn and cell not in shots)
-        counts.setText(f'Your remaining ships: {_remaining(player_fleet)}    Mario remaining ships: {_remaining(mario_fleet)}')
+        your_remaining = _remaining(player_fleet)
+        mario_remaining = _remaining(mario_fleet)
+        your_word = 'ship' if your_remaining == 1 else 'ships'
+        mario_word = 'ship' if mario_remaining == 1 else 'ships'
+        counts.setText(
+            f'Your remaining {your_word}: {your_remaining}    '
+            f"Mario's remaining {mario_word}: {mario_remaining}"
+        )
         history.clear()
         history.addItems(moves)
         undo.setEnabled(cursor > 0)

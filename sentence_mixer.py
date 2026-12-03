@@ -166,6 +166,20 @@ def indexed_variants_from_index(index):
     return indexed
 
 
+def indexed_variant_counts_from_index(index):
+    counts = {}
+    for source in index.get('sources', []):
+        for record in source.get('words', []):
+            for candidate in [record.get('text', '')] + record.get('aliases', []):
+                candidate = str(candidate).lower()
+                if re.search(r'\s', candidate):
+                    continue
+                word = re.sub(r'[^a-z]', '', candidate)
+                if word:
+                    counts[word] = counts.get(word, 0) + 1
+    return counts
+
+
 @lru_cache(maxsize=1)
 def _sentence_mixer_pronunciations():
     return load_pronunciations()
@@ -304,6 +318,7 @@ class LiveSentenceMixer:
         self.visual_random = random.Random()
         self.runtime_pronunciations = {}
         self.indexed_pronunciations = {}
+        self.indexed_variant_counts = {}
         self.fallback_words = set()
         self.temporary = tempfile.TemporaryDirectory(prefix='mario-sentence-mixing-')
         self.cache_dir = Path(tempfile.gettempdir()) / 'marioassistant' / 'sentence-mixes'
@@ -327,6 +342,7 @@ class LiveSentenceMixer:
         self.videos = []
         self.phonemized_patterns = {}
         self.indexed_pronunciations = {}
+        self.indexed_variant_counts = {}
         self.runtime_pronunciations = {}
         self.source_time_maps = {}
         self.audio_filler_frames = None
@@ -369,6 +385,7 @@ class LiveSentenceMixer:
                 check=True,
             )
         index, _ = read_model(self.archive_path)
+        self.indexed_variant_counts = indexed_variant_counts_from_index(index)
         self._set_phonemized_patterns([
             entry for entry in index.get('premixes', [])
             if entry.get('phonemes')
@@ -754,6 +771,7 @@ class LiveSentenceMixer:
             parameters.MAXIMAL_MINIMAL_PHONEM_LENGH_MALUS = 100
 
             index, blob = read_model(self.archive_path)
+            self.indexed_variant_counts = indexed_variant_counts_from_index(index)
             self._set_phonemized_patterns([
                 entry for entry in index.get('premixes', [])
                 if entry.get('phonemes')
@@ -1043,6 +1061,18 @@ class LiveSentenceMixer:
                 print(f'MarioAssistant TTS: sentence cache save failed: {exc}', flush=True)
         return result
 
+    def variant_count(self, word):
+        self.load_done.wait()
+        passages = getattr(self, 'recorded_passages', None)
+        if not self.ready:
+            return 0
+        token = re.sub(r'[^a-z]', '', str(word).lower())
+        if passages is not None:
+            count = len(passages.variants.get(token, ()))
+            if count:
+                return count
+        return int(self.indexed_variant_counts.get(token, 0))
+
     def _mix_in_process(self, text, with_video=False):
         if not self.enabled:
             return None
@@ -1105,10 +1135,15 @@ class LiveSentenceMixer:
                         self.fallback_words.add(token_key)
                         print(f'MarioAssistant TTS: using an estimated pronunciation for unindexed word {token_key}. Add it in edit_sentence_mixer.py for a recorded pronunciation.', flush=True)
                 runs = []
+                snippet_cache = {}
                 token_cursor = 0
 
                 def word_runs(position, token):
                     options = word_options.get(position, {})
+                    cache_key = ('word', token, repr(sorted(options.items())))
+                    cached_runs = snippet_cache.get(cache_key)
+                    if cached_runs is not None:
+                        return list(cached_runs)
                     if options.get('silent'):
                         return []
                     local_options = {key: value for key, value in options.items() if key != 'simul'}
@@ -1141,7 +1176,8 @@ class LiveSentenceMixer:
                         for phone_index, phone in enumerate(selected):
                             desired = custom[phone_index][1] if custom and phone_index < len(custom) else None
                             result_runs.append((phone.word.sentence.video, phone.start, phone.end, desired))
-                    return result_runs
+                    snippet_cache[cache_key] = tuple(result_runs)
+                    return list(result_runs)
 
                 for part, passage in self.recorded_passages.plan(
                     speech_tokens, controls, skip_recorded=skip_recorded, pauses=pauses,
@@ -1171,6 +1207,18 @@ class LiveSentenceMixer:
                         runs.append((*passage, None))
                         token_cursor += len(part)
                         continue
+                    segment_key = (
+                        'segment', tuple(part),
+                        repr(tuple((position, controls.get(position))
+                                   for position in range(token_cursor, token_cursor + len(part)))),
+                        repr(sorted((position, word_options.get(position, {}))
+                                    for position in range(token_cursor, token_cursor + len(part)))),
+                    )
+                    cached_segment = snippet_cache.get(segment_key)
+                    if cached_segment is not None:
+                        runs.extend(cached_segment)
+                        token_cursor += len(part)
+                        continue
                     combos = sm.process_sm(' '.join(part), self.videos)
                     if not combos:
                         raise RuntimeError('sentence-mixing returned no combinations')
@@ -1189,12 +1237,15 @@ class LiveSentenceMixer:
                             runs.append((phone.word.sentence.video, phone.start, phone.end, desired_length))
                         token_cursor += len(part)
                         continue
+                    segment_runs = []
                     for phone in selected:
                         video = phone.word.sentence.video
-                        if runs and runs[-1][0] is video and abs(runs[-1][2] - phone.start) <= 0.015:
-                            runs[-1] = (video, runs[-1][1], phone.end, None)
+                        if segment_runs and segment_runs[-1][0] is video and abs(segment_runs[-1][2] - phone.start) <= 0.015:
+                            segment_runs[-1] = (video, segment_runs[-1][1], phone.end, None)
                         else:
-                            runs.append((video, phone.start, phone.end, None))
+                            segment_runs.append((video, phone.start, phone.end, None))
+                    runs.extend(segment_runs)
+                    snippet_cache[segment_key] = tuple(segment_runs)
                     token_cursor += len(part)
                 output = AudioSegment.silent(duration=0, frame_rate=16000)
                 timeline = []
