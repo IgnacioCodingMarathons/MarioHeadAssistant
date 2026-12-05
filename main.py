@@ -76,6 +76,7 @@ from go_game import create_go_window
 from battleship import TITLE as BATTLESHIP_TITLE, create_battleship_window
 from tic_tac_toe import TITLE as TIC_TAC_TOE_TITLE, create_tic_tac_toe_window
 from snakes_and_ladders import TITLE as SNAKES_AND_LADDERS_TITLE, create_snakes_and_ladders_window
+import save_pizza_pie as save_pizza_pie_module
 from connect_four import (
     CONNECT_FOUR_DIALOGUE,
     create_connect_four_window as create_connect_four_history_window,
@@ -508,6 +509,7 @@ def create_context_menu(Gtk, menu_action, stop_only=False):
         ("News", "news_menu"),
         ("Maps", "maps"),
         ("Shop", "shop"),
+        ("MarioHypertext", "mario_hypertext"),
         ("Play a song!", "songs"),
         ("Stop music", "stop_music"),
         ("Goodbye", "goodbye"),
@@ -659,7 +661,8 @@ IM_GAME_TITLES = {'connect4_start': 'Connect-4', MOVING_ON_GROUND_EXTENDED_ACTIO
     action: title for action, (title, _) in BOARD_GAMES.items()
 }, PIZZA_ACTION: PIZZA_TITLE, EXPLODING_BLOCKS_ACTION: EXPLODING_BLOCKS_TITLE,
     POPPIN_HEADS_ACTION: POPPIN_HEADS_TITLE}
-SOLO_IM_GAMES = (PIZZA_ACTION, EXPLODING_BLOCKS_ACTION, MOVING_ON_GROUND_EXTENDED_ACTION, POPPIN_HEADS_ACTION)
+IM_GAME_TITLES[save_pizza_pie_module.ACTION] = save_pizza_pie_module.TITLE
+SOLO_IM_GAMES = (PIZZA_ACTION, EXPLODING_BLOCKS_ACTION, MOVING_ON_GROUND_EXTENDED_ACTION, POPPIN_HEADS_ACTION, save_pizza_pie_module.ACTION)
 
 
 def create_im_games_window(QtWidgets, menu_action, multiplayer_config, get_inventory=None):
@@ -1588,6 +1591,7 @@ def show_context_menu(Gtk, Gdk, menu_action, active_menu, stop_only=False):
             ("News", "news_menu"),
             ("Maps", "maps"),
             ("Shop", "shop"),
+            ("MarioHypertext", "mario_hypertext"),
             ("Play a song!", "songs"),
             ("Stop music", "stop_music"),
             ("Goodbye", "goodbye"),
@@ -1662,6 +1666,7 @@ def create_tray_menu(QtWidgets, tray, menu_action, live_values):
         ("News", "news_menu"),
         ("Maps", "maps"),
         ("Shop", "shop"),
+        ("MarioHypertext", "mario_hypertext"),
         ("Play a song!", "songs"),
         ("Stop music", "stop_music"),
         ("Goodbye", "goodbye"),
@@ -3231,6 +3236,7 @@ def main() -> None:
         song_entries = []
         voice_commands_window = None
         say_anything_window = None
+        mario_hypertext_window = None
         maps_window = None
         maps_route = [None]
         debug_window = None
@@ -3447,6 +3453,7 @@ def main() -> None:
             ('Games', "Mario's Pizza Pie Challenge", 'game_pizza'),
             ('Games', "Mario's Exploding Blocks", 'game_blocks'),
             ('Games', "Mario's Poppin' Some Heads!", 'game_poppin'),
+            ('Games', 'Save the Pizza Pie!', 'game_save_pizza_pie'),
             ('Games', 'Moving on the Ground', 'game_moving'),
             ('Games', "Mario's Tunnel of Doom", 'game_tunnel'),
             ('Features', 'Sentence Mixer Data', 'feature_sentence_mixer'),
@@ -3458,6 +3465,8 @@ def main() -> None:
             ('Features', 'Weather', 'feature_weather'),
             ('Features', 'Pet Care', 'feature_pet_care'),
             ('Features', 'Settings', 'feature_settings'),
+            ('Features', 'MarioHypertext', 'feature_mario_hypertext'),
+            ('Menus', 'Interactive Mario Games and Minigames', 'menus_im'),
             ('System', "Mario's Optilib", 'optilib'),
             ('System', 'Discord Rich Presence', 'discord_rpc'),
             ('System', 'Reload menu', 'reload_window'),
@@ -3466,6 +3475,12 @@ def main() -> None:
 
         def close_reload_target(target):
             if target is None:
+                return
+            if hasattr(target, 'poll') and target.poll() is None:
+                try:
+                    target.terminate()
+                except (AttributeError, OSError):
+                    pass
                 return
             try:
                 target.close()
@@ -3481,7 +3496,8 @@ def main() -> None:
 
         def reload_component(key):
             nonlocal connect4_window, moving_game, maps_window, songs_window, song_entries
-            nonlocal shop_window, care_window, care_update, settings_window, settings_sync
+            nonlocal im_games_window, minigames_window
+            nonlocal shop_window, care_window, care_update, settings_window, settings_sync, mario_hypertext_window
             nonlocal weather_service, restart_requested, discord_presence, reload_window
             board_specs = {
                 'game_snakes': ('snakes_and_ladders', 'snakes_and_ladders',
@@ -3552,6 +3568,18 @@ def main() -> None:
                 globals()['play_tunnel_of_doom'] = reload_python_module(
                     'tunnel_of_doom'
                 ).play_tunnel_of_doom
+                return
+            if key == 'game_save_pizza_pie':
+                close_reload_target(board_game_windows.pop(save_pizza_pie_module.ACTION, None))
+                module = reload_python_module('save_pizza_pie')
+                globals()['save_pizza_pie_module'] = module
+                IM_GAME_TITLES[module.ACTION] = module.TITLE
+                return
+            if key == 'menus_im':
+                close_reload_target(im_games_window)
+                close_reload_target(minigames_window)
+                im_games_window = None
+                minigames_window = None
                 return
             if key == 'feature_sentence_mixer':
                 mixer_was_enabled = sentence_mixer.enabled
@@ -3627,6 +3655,12 @@ def main() -> None:
                              'proactivity_delay'):
                     globals()[name] = getattr(module, name)
                 return
+            if key == 'feature_mario_hypertext':
+                close_reload_target(mario_hypertext_window)
+                mario_hypertext_window = None
+                reload_python_module('mario_hypertext')
+                reload_python_module('optilib.hypertext')
+                return
             if key == 'optilib':
                 module = reload_python_module('optilib.native_accel')
                 globals()['pcm_envelope'] = module.pcm_envelope
@@ -3692,6 +3726,9 @@ def main() -> None:
             elif action == POPPIN_HEADS_ACTION:
                 game_title = POPPIN_HEADS_TITLE
                 game_window = board_game_windows.get(POPPIN_HEADS_ACTION)
+            elif action == save_pizza_pie_module.ACTION:
+                game_title = save_pizza_pie_module.TITLE
+                game_window = board_game_windows.get(save_pizza_pie_module.ACTION)
             elif action in (MOVING_ON_GROUND_ACTION, MOVING_ON_GROUND_EXTENDED_ACTION):
                 game_title = (MOVING_ON_GROUND_EXTENDED_TITLE
                               if action == MOVING_ON_GROUND_EXTENDED_ACTION
@@ -5002,7 +5039,7 @@ def main() -> None:
                     for auxiliary in (settings_window, minigames_window, im_games_window,
                                      connect4_window, *board_game_windows.values(), songs_window,
                                      shop_window, debug_window, care_window, voice_commands_window,
-                                     say_anything_window, reload_window):
+                                     say_anything_window, mario_hypertext_window, reload_window):
                         if auxiliary is not None:
                             auxiliary.hide()
                     goodbye_completed = run_goodbye(
@@ -5184,6 +5221,9 @@ def main() -> None:
                     shop_window.show()
                     shop_window.raise_()
                     shop_window.activateWindow()
+                elif selected_action == "mario_hypertext":
+                    from optilib.hypertext import launch_editor
+                    mario_hypertext_window = launch_editor(mario_hypertext_window)
                 elif selected_action == "say_anything":
                     if say_anything_window is None:
                         say_anything_window = create_say_anything_window(
@@ -5640,6 +5680,49 @@ def main() -> None:
                     game_window.show()
                     game_window.raise_()
                     game_window.activateWindow()
+                elif selected_action == save_pizza_pie_module.ACTION:
+                    game_window = board_game_windows.get(save_pizza_pie_module.ACTION)
+                    if game_window is None:
+                        def save_pizza_pie_closed():
+                            if requested_action.get('name') == save_pizza_pie_module.ACTION:
+                                finish_requested_action()
+
+                        previous_mixer_enabled = sentence_mixer.enabled
+                        pizza_pie_sound = None
+                        try:
+                            sentence_mixer.set_enabled(True)
+                            mixed_sound = sentence_mixer.mix(
+                                'Pizza pie!', with_video=False, cache=True
+                            )
+                            if isinstance(mixed_sound, dict):
+                                mixed_sound = mixed_sound.get('audio')
+                            if mixed_sound:
+                                pizza_pie_sound = pygame.mixer.Sound(buffer=mixed_sound)
+                        except Exception as error:
+                            print(
+                                f"MarioAssistant Save the Pizza Pie: dialogue preparation failed: {error}",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        finally:
+                            sentence_mixer.set_enabled(previous_mixer_enabled)
+
+                        def play_save_pizza_pie_sound():
+                            if pizza_pie_sound is not None:
+                                pizza_pie_sound.play()
+
+                        game_window = save_pizza_pie_module.create_save_pizza_pie_window(
+                            QtCore,
+                            QtGui,
+                            QtWidgets,
+                            save_pizza_pie_closed,
+                            play_save_pizza_pie_sound,
+                        )
+                        board_game_windows[save_pizza_pie_module.ACTION] = game_window
+                    game_window.show()
+                    game_window.raise_()
+                    game_window.activateWindow()
+                    game_window.reset_game()
                 elif selected_action in BOARD_GAMES:
                     game_window = board_game_windows.get(selected_action)
                     if game_window is None:

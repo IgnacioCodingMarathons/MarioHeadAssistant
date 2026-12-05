@@ -3511,10 +3511,12 @@ void main() {
             cat_channel = pygame.mixer.Channel(channel_index)
         if cat_channel is not None and meow_sound is not None:
             cat_channel.play(meow_sound)
+        cat_velocity = Vec3(-side * random.uniform(7.0, 8.5), random.uniform(4.0, 5.8), 0)
         cats.append({
             'entity': cat_entity,
-            'vx': -side * random.uniform(7.0, 8.5),
-            'vy': random.uniform(4.0, 5.8),
+            'vx': cat_velocity.x,
+            'vy': cat_velocity.y,
+            'velocity': cat_velocity,
             'meow_channel': cat_channel,
         })
 
@@ -3699,12 +3701,18 @@ void main() {
             target = min(targets, key=lambda item: item.y) if targets else None
             for cat in list(cats):
                 cat_entity = cat['entity']
-                cat['vy'] -= 9.8 * time.dt
-                cat['vx'] *= .985
-                cat_entity.x += cat['vx'] * time.dt
-                cat_entity.y += cat['vy'] * time.dt
-                cat_velocity = Vec3(cat['vx'], cat['vy'], 0)
+                if swing_holds(cat_entity) or swing_queued(cat_entity):
+                    continue
+                cat_velocity = cat.setdefault('velocity', Vec3(cat.get('vx', 0.0), cat.get('vy', 0.0), 0))
+                cat_velocity.y -= 9.8 * time.dt
+                cat_velocity.x *= .985
+                previous_x, previous_y = cat_entity.x, cat_entity.y
+                cat_entity.x += cat_velocity.x * time.dt
+                cat_entity.y += cat_velocity.y * time.dt
                 teleport_entity(cat_entity, cat_velocity)
+                if attach_ball_to_rope(cat_entity, cat_velocity, previous_x, previous_y):
+                    cat['vx'], cat['vy'] = cat_velocity.x, cat_velocity.y
+                    continue
                 check_orb_collision(cat_entity, cat_velocity, allow_swing=True)
                 cat['vx'], cat['vy'] = cat_velocity.x, cat_velocity.y
                 if swing_holds(cat_entity):
