@@ -431,7 +431,7 @@ def stop_decoder(process, stop, reader):
         reader.join(timeout=0.25)
 
 
-def start_media(ffmpeg, temp_dir, video_texture, process, stop, reader, video, play_audio=True, start_time=0.0, duration=None, decode_last=False):
+def start_media(ffmpeg, temp_dir, video_texture, process, stop, reader, video, play_audio=True, start_time=0.0, duration=None, decode_last=False, auto_play=True):
     global ACTIVE_VOCODER_MIDI
     stop_decoder(process, stop, reader)
     if play_audio:
@@ -464,7 +464,8 @@ def start_media(ffmpeg, temp_dir, video_texture, process, stop, reader, video, p
     process, frames, stop, reader = start_decoder(
         ffmpeg, video, start_time, duration
     )
-    audio.play()
+    if auto_play:
+        audio.play()
     return audio, frame, last_frame, process, frames, stop, reader
 
 
@@ -2257,7 +2258,7 @@ def main() -> None:
             if last_frame_surface is not None:
                 frame_surface = last_frame_surface
                 frame_dirty = True
-            video = ASSETS / 'greeting.avi'
+            video = ASSETS / 'idle.raw'
             wait_state['hmm_active'] = False
             wait_state['hmm_deadline'] = None
 
@@ -3270,7 +3271,7 @@ def main() -> None:
             nonlocal process, reader, video, finished, frame_surface, last_frame_surface, frame_dirty
             stop_decoder(process, stop, reader)
             process = reader = None
-            video = ASSETS / "greeting.avi"
+            video = ASSETS / "idle.raw"
             frame_surface = last_frame_surface = greeting_first_surface
             finished = frame_dirty = True
 
@@ -3416,7 +3417,7 @@ def main() -> None:
             last_frame_surface = greeting_first_surface
             video_texture.update(accessory_surface(greeting_first_surface))
             frame_dirty = True
-            video = ASSETS / "greeting.avi"
+            video = ASSETS / "idle.raw"
             random_events_ready_at = max(
                 random_events_ready_at, time.monotonic() + 10
             )
@@ -3753,19 +3754,17 @@ def main() -> None:
                         and now >= moving_game_result_until):
                     moving_game = None
                     moving_game_result_until = None
-                    video = ASSETS / "greeting.avi"
-                    (
-                        audio, frame_surface, last_frame_surface, process,
-                        frames, stop, reader,
-                    ) = start_media(
-                        ffmpeg, temp_dir, video_texture, process, stop, reader,
-                        video,
-                    )
-                    consumed = 0
-                    started = now
-                    finished = False
+                    audio.stop()
+                    stop_decoder(process, stop, reader)
+                    process = None
+                    reader = None
+                    stop = threading.Event()
+                    frames = queue.Queue()
+                    video = ASSETS / "idle.raw"
+                    frame_surface = greeting_first_surface
+                    last_frame_surface = greeting_first_surface
+                    finished = True
                     frame_dirty = True
-                    audio.play()
                     moving_audio_channel = None
                 if (now >= next_news_watch_at and not super_zen_mode
                         and preferences.get('preferred_news_networks')
@@ -3924,7 +3923,7 @@ def main() -> None:
                         frame_surface = greeting_first_surface
                         last_frame_surface = greeting_first_surface
                         frame_dirty = True
-                        video = ASSETS / "greeting.avi"
+                        video = ASSETS / "idle.raw"
                         if voice_error is not None:
                             print(
                                 f"MarioAssistant voice: request failed: "
@@ -4330,7 +4329,7 @@ def main() -> None:
                     reader = None
                     feeding_active = False
                     finished = True
-                    video = ASSETS / "greeting.avi"
+                    video = ASSETS / "idle.raw"
                     frame_surface = greeting_first_surface
                     last_frame_surface = greeting_first_surface
                     frame_dirty = True
@@ -4774,7 +4773,7 @@ def main() -> None:
                             process = None
                             reader = None
                             finished = True
-                            video = ASSETS / "greeting.avi"
+                            video = ASSETS / "idle.raw"
                             frame_surface = greeting_first_surface
                             last_frame_surface = greeting_first_surface
                             frame_dirty = True
@@ -5337,7 +5336,7 @@ def main() -> None:
                             frames, stop, reader,
                         ) = start_media(
                             ffmpeg, temp_dir, video_texture, process, stop, reader,
-                            video,
+                            video, auto_play=False,
                         )
                         moving_audio_channel = audio.play()
                         consumed = 0
