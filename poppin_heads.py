@@ -1408,6 +1408,7 @@ void main() {
         'pegcoins': max(0, int(initial_pegcoins)), 'pot_width': 2.4,
         'gold_chance': .15,
         'portal_gun': False,
+        'hunter': False,
         'move_history': [], 'sabotage': None, 'shot_number': 0,
     }
     if state_path and state_path.is_file():
@@ -2193,18 +2194,21 @@ void main() {
             shop_entities.append(button)
 
         add_item('Extra lives', 'Adds 3 lives immediately.', 50,
-                 lambda: state.__setitem__('lives', state['lives'] + 3), lambda: True, .18)
+                 lambda: state.__setitem__('lives', state['lives'] + 3), lambda: True, .24)
         add_item('Wide EXTRA LIFE pot', 'Makes the moving pot 20% wider.', 75,
                  lambda: state.__setitem__('pot_width', min(4.0, float(state['pot_width']) * 1.2)),
-                 lambda: float(state['pot_width']) < 4.0, .045)
+                 lambda: float(state['pot_width']) < 4.0, .12)
         add_item('Lucky gold heads', 'Raises gold-head odds by 5%.', 100,
                  lambda: state.__setitem__('gold_chance', min(.45, float(state['gold_chance']) + .05)),
-                 lambda: float(state['gold_chance']) < .45, -.09)
+                 lambda: float(state['gold_chance']) < .45, 0.0)
         add_item('Score boost', 'Adds 250 points to this run.', 100,
-                 lambda: state.__setitem__('score', state['score'] + 250), lambda: True, -.225)
+                 lambda: state.__setitem__('score', state['score'] + 250), lambda: True, -.12)
         add_item('Portal gun', 'Place paired blue and orange teleport portals.', 200,
                  lambda: state.__setitem__('portal_gun', True),
-                 lambda: not bool(state.get('portal_gun')), -.36)
+                 lambda: not bool(state.get('portal_gun')), -.24)
+        add_item('Hunter', '75% chance to catch each cat.', 500,
+                 lambda: state.__setitem__('hunter', True),
+                 lambda: not bool(state.get('hunter')), -.36)
 
         def close_shop():
             nonlocal shop_open, shop_entities
@@ -2217,7 +2221,7 @@ void main() {
             build_level()
             save()
 
-        continue_button = Button(parent=camera.ui, text='Continue', scale=(.25, .075), y=-.46, z=1,
+        continue_button = Button(parent=camera.ui, text='Continue', scale=(.25, .075), y=-.47, z=1,
                                  color=color.rgb32(64, 148, 209), text_color=color.white,
                                  highlight_color=color.rgb32(88, 169, 224), on_click=close_shop)
         shop_entities.append(continue_button)
@@ -2613,6 +2617,11 @@ void main() {
 
     def complete_turn():
         nonlocal pending_game_over, turn_active, turn_ball_counter, turn_labels_enabled
+        nonlocal extra_ball_armed, extra_ball_cost
+        if extra_ball_armed:
+            state['pegcoins'] += int(extra_ball_cost)
+            extra_ball_armed = False
+            extra_ball_cost = 0
         stop_lag_payload()
         turn_active = False
         lag_notice.enabled = False
@@ -3491,6 +3500,8 @@ void main() {
             targets.append(ball)
         targets.extend(extra['entity'] for extra in extra_balls)
         if not targets:
+            return
+        if state.get('hunter') and random.random() < .75:
             return
         cat_entity = Entity(parent=scene, model='sphere', scale=.62,
                             color=color.rgba32(0, 0, 0, 0), z=-.27,
