@@ -2100,7 +2100,10 @@ def main() -> None:
     goodbye_completed = False
     ffmpeg = find_executable("ffmpeg")
     if ffmpeg is None:
-        raise RuntimeError("ffmpeg is required to play the video.")
+        raise RuntimeError(
+            "FFmpeg is unavailable. Install the dependencies with install.py "
+            "or place ffmpeg in the tools folder."
+        )
     ffprobe = find_executable('ffprobe')
     ffplay = find_executable('ffplay')
     save_path = app_data_dir() / SAVE_NAME

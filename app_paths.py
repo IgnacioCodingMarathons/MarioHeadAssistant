@@ -48,4 +48,13 @@ def find_executable(name):
         bundled = bundled.with_suffix('.exe')
     if bundled.is_file():
         return str(bundled)
-    return shutil.which(name)
+    found = shutil.which(name)
+    if found:
+        return found
+    if name == 'ffmpeg':
+        try:
+            import imageio_ffmpeg
+            return imageio_ffmpeg.get_ffmpeg_exe()
+        except (ImportError, OSError):
+            return None
+    return None
