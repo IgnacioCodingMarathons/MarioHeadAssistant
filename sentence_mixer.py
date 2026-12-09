@@ -26,6 +26,7 @@ from sentence_mixer_binary import MODEL_NAME, VERSION, premix_key, premix_lookup
 from sentence_mixer_silence import original_video_time
 from sentence_mixer_passages import ALL_VARIANTS, SIMULTANEOUS_TOKEN, RecordedPassages, SILENT_TOKEN, format_subtitle_text, tokenize_variant_text
 from audio_buffer import AudioBuffer, normalize_audio
+from number_words import number_to_words
 
 
 PHONE_GROUPS = (
@@ -76,8 +77,6 @@ def phone_distance(first, second):
 
 
 def normalize_numbers(text):
-    from num2words import num2words
-
     roman_values = {'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}
 
     def roman_value(value):
@@ -99,27 +98,27 @@ def normalize_numbers(text):
             while number >= amount:
                 canonical += symbol
                 number -= amount
-        return num2words(roman_value(value)) if canonical == value.upper() else value
+        return number_to_words(roman_value(value)) if canonical == value.upper() else value
 
     text = re.sub(r'\b[MDCLXVI]{2,}\b', replace_roman, text, flags=re.IGNORECASE)
 
     def replace_time(match):
         hour = int(match.group(1))
         minute = int(match.group(2))
-        parts = [num2words(hour)]
+        parts = [number_to_words(hour)]
         if minute == 0:
             parts.append("o'clock")
         elif minute < 10:
-            parts.extend(("oh", num2words(minute)))
+            parts.extend(("oh", number_to_words(minute)))
         else:
-            parts.append(num2words(minute))
+            parts.append(number_to_words(minute))
         return ' '.join(parts)
 
     text = re.sub(r'\b(\d{1,2}):(\d{2})\b', replace_time, text)
     text = re.sub(r'\b([ap])\.?m\.?\b', r'\1 m', text, flags=re.IGNORECASE)
 
     def replace_ordinal(match):
-        return num2words(int(match.group(1)), to='ordinal')
+        return number_to_words(int(match.group(1)), ordinal=True)
 
     text = re.sub(r'\b(\d+)(st|nd|rd|th)\b', replace_ordinal, text, flags=re.IGNORECASE)
 
@@ -127,11 +126,11 @@ def normalize_numbers(text):
         value = match.group(0).replace(',', '')
         if '.' in value:
             whole, decimal = value.split('.', 1)
-            integer = 'minus zero' if value.startswith('-') and int(whole) == 0 else num2words(int(whole))
+            integer = 'minus zero' if value.startswith('-') and int(whole) == 0 else number_to_words(int(whole))
             return integer + ' point ' + ' '.join(
-                num2words(int(digit)) for digit in decimal
+                number_to_words(int(digit)) for digit in decimal
             )
-        return num2words(int(value))
+        return number_to_words(int(value))
 
     return re.sub(r'(?<![\w.])[-+]?\d[\d,]*(?:\.\d+)?\b', replace_number, text)
 

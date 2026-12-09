@@ -1,5 +1,4 @@
 numpy
-num2words>=0.5.14
 sentence-mixing==2.0.4
 zstandard>=0.23.0
 Pillow
