@@ -11,6 +11,8 @@ import venv
 import zipfile
 from pathlib import Path
 
+from app_paths import data_dir
+
 
 ROOT = Path(__file__).resolve().parent
 ENV = ROOT / '.venv'
@@ -79,6 +81,30 @@ def write_state(stage):
     STATE.write_text(json.dumps({'completed': stage}), encoding='utf-8')
 
 
+def configure_voice(python):
+    try:
+        result = subprocess.run(
+            [str(python), 'voice_setup.py'], cwd=ROOT,
+            capture_output=True, text=True, check=True,
+        )
+        choice = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'none'
+    except (OSError, subprocess.CalledProcessError):
+        choice = 'none'
+    settings_path = data_dir() / 'itsame.json'
+    try:
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings = json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.exists() else {}
+    except (OSError, ValueError, TypeError):
+        settings = {}
+    if choice == 'vosk':
+        run([str(python), '-m', 'pip', 'install', '--only-binary=:all:', '-r', 'requirements-voice.txt'])
+        settings['voice_commands_enabled'] = True
+    else:
+        settings['voice_commands_enabled'] = False
+    settings_path.write_text(json.dumps(settings, indent=2) + '\n', encoding='utf-8')
+    write_state('voice')
+
+
 def main():
     if sys.version_info < (3, 11):
         raise SystemExit('Python 3.11 or newer is required.')
@@ -102,6 +128,13 @@ def main():
     write_state('pip')
     run([str(python), '-m', 'pip', 'install', '--only-binary=:all:', '-r', 'requirements.txt'])
     write_state('dependencies')
+    try:
+        configure_voice(python)
+    except subprocess.CalledProcessError as exc:
+        print(f'Voice dependencies were not installed: {exc}', flush=True)
+        settings_path = data_dir() / 'itsame.json'
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text(json.dumps({'voice_commands_enabled': False}, indent=2) + '\n', encoding='utf-8')
     try:
         go = ensure_go()
         print(f'Go toolchain ready: {go}', flush=True)

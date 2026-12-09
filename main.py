@@ -91,6 +91,14 @@ from voice_commands import (
 )
 
 
+class DisabledListener:
+    def start(self):
+        return None
+
+    def stop(self):
+        return None
+
+
 ASSETS = ASSETS_DIR
 IDLE_VIDEOS = tuple(ASSETS / name for name in (
     "niceplace.avi",
@@ -2165,6 +2173,7 @@ def main() -> None:
             or preferences["speech_preferred_method"] not in speech_methods):
         preferences["speech_preferred_method"] = "google"
     for name in (
+        "voice_commands_enabled",
         "speech_use_one_method_only", "speech_enable_vosk",
         "speech_enable_smart_vosk", "speech_enable_google",
         "speech_enable_wake_word",
@@ -2178,6 +2187,11 @@ def main() -> None:
         "disable_coin_popups",
     ):
         preferences[name] = bool(preferences[name])
+    if not preferences['voice_commands_enabled']:
+        preferences['speech_enable_vosk'] = False
+        preferences['speech_enable_smart_vosk'] = False
+        preferences['speech_enable_google'] = False
+        preferences['speech_enable_wake_word'] = False
     COIN_POPUPS_ENABLED = not preferences['disable_coin_popups']
     if not gamemode_supported():
         preferences['use_gamemode'] = False
@@ -2431,8 +2445,10 @@ def main() -> None:
                 wait_dialog.hide()
 
         sentence_mixer_sound = [None]
-        voice_transcriber = SpeechTranscriber(ASSETS, preferences)
-        voice_transcriber.initialize_gpu()
+        voice_commands_enabled = preferences.get('voice_commands_enabled', True)
+        voice_transcriber = SpeechTranscriber(ASSETS, preferences) if voice_commands_enabled else None
+        if voice_transcriber is not None:
+            voice_transcriber.initialize_gpu()
         sentence_mixer = LiveSentenceMixer(ASSETS, ffmpeg)
         sentence_mixer.set_enabled(preferences["tts_live_sentence_mixing"])
         sentence_mix_results = queue.Queue()
@@ -2630,8 +2646,11 @@ def main() -> None:
         voice_progress_events = queue.Queue()
         wake_events = queue.Queue()
         away_events = queue.Queue()
-        wake_listener = WakeWordListener(voice_transcriber, wake_events)
-        away_listener = LoudSoundListener(away_events)
+        wake_listener = (
+            WakeWordListener(voice_transcriber, wake_events)
+            if voice_commands_enabled else DisabledListener()
+        )
+        away_listener = LoudSoundListener(away_events) if voice_commands_enabled else DisabledListener()
 
         def set_away_listener(enabled):
             if enabled:
@@ -2861,6 +2880,8 @@ def main() -> None:
             begin_voice_beeps("finishing")
 
         def transcribe_voice(samples):
+            if not voice_commands_enabled:
+                return
             try:
                 def report_progress(stage, progress, estimate):
                     voice_progress_events.put((stage, progress, estimate))
@@ -4319,8 +4340,11 @@ def main() -> None:
                         if (event.key == pygame.K_m
                                 and event.mod & required_modifiers == required_modifiers):
                             menu_action[0] = "home"
-                        if (event.key in voice_control_keys or event.key in voice_shift_keys
-                                or event.key == pygame.K_l):
+                        if voice_commands_enabled and (
+                                event.key in voice_control_keys
+                                or event.key in voice_shift_keys
+                                or event.key == pygame.K_l
+                        ):
                             voice_keys_down.add(event.key)
                             if (voice_state["phase"] == "idle" and voice_chord_held()
                                     and not requested_action["active"]):

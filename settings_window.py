@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     'speech_enable_smart_vosk': False,
     'speech_enable_google': True,
     'speech_enable_wake_word': True,
+    'voice_commands_enabled': True,
     'wake_word_sensitivity': 5,
     'finish_sensitivity': 5,
     'tts_live_sentence_mixing': False,
