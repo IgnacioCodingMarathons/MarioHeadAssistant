@@ -34,8 +34,6 @@ def main():
         mixer._load_engine()
         if not mixer.ready:
             raise RuntimeError('sentence mixer did not finish loading')
-        from pydub import AudioSegment
-
         gil_disabled = not sys._is_gil_enabled()
         if not gil_disabled:
             raise RuntimeError('a dependency enabled the GIL; free-threaded mixing is unavailable')

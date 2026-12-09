@@ -226,6 +226,10 @@ mario_words.webm
 assets/mario_sentence_mixer.bin.bak
 assets/songs/*
 c-build/
+.setup-state.json
+tools/go/
+tools/go*.zip
+tools/go*.tar.gz
 
 # discord things
 assets/discord.richpresence

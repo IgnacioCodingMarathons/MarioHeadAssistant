@@ -25,6 +25,7 @@ from sentence_mixer_sources import archive_needs_update, AUDIO_EXTENSIONS
 from sentence_mixer_binary import MODEL_NAME, VERSION, premix_key, premix_lookup, read_model
 from sentence_mixer_silence import original_video_time
 from sentence_mixer_passages import ALL_VARIANTS, SIMULTANEOUS_TOKEN, RecordedPassages, SILENT_TOKEN, format_subtitle_text, tokenize_variant_text
+from audio_buffer import AudioBuffer, normalize_audio
 
 
 PHONE_GROUPS = (
@@ -1082,8 +1083,6 @@ class LiveSentenceMixer:
         try:
             import sentence_mixing.sentence_mixer as sm
             import sentence_mixing.logic.text_parser as parser
-            from pydub import AudioSegment
-            from pydub.effects import normalize
             from sentence_mixing_support import complete_selected_phonemes
 
             cleaned_text, tokens, controls, word_options, pauses = tokenize_variant_text(text, normalize_numbers)
@@ -1247,7 +1246,7 @@ class LiveSentenceMixer:
                     runs.extend(segment_runs)
                     snippet_cache[segment_key] = tuple(segment_runs)
                     token_cursor += len(part)
-                output = AudioSegment.silent(duration=0, frame_rate=16000)
+                output = AudioBuffer.silent(duration=0, frame_rate=16000)
                 timeline = []
                 previous_was_pause = False
                 for video, start, end, desired_length in runs:
@@ -1256,15 +1255,14 @@ class LiveSentenceMixer:
                         member_timeline = []
                         max_duration = 0
                         for member in start:
-                            audio_part = AudioSegment.silent(duration=0, frame_rate=16000)
+                            audio_part = AudioBuffer.silent(duration=0, frame_rate=16000)
                             visual_segments = []
                             for source_video, source_start, source_end, desired in member:
                                 rate, data = source_video.get_audio_wave()
                                 samples = data[round(source_start * rate):round(source_end * rate)]
                                 if not len(samples):
                                     continue
-                                chunk = AudioSegment(samples.tobytes(), sample_width=2,
-                                                     frame_rate=rate, channels=2)
+                                chunk = AudioBuffer(samples, rate)
                                 if desired is not None and desired > 0:
                                     chunk = adjust_speed_preserving_pitch(
                                         chunk, round(desired * 1000), self.ffmpeg
@@ -1275,7 +1273,7 @@ class LiveSentenceMixer:
                             member_audio.append(audio_part)
                             member_timeline.append(visual_segments)
                             max_duration = max(max_duration, len(audio_part))
-                        group_audio = AudioSegment.silent(duration=max_duration, frame_rate=16000)
+                        group_audio = AudioBuffer.silent(duration=max_duration, frame_rate=16000)
                         for audio_part in member_audio:
                             group_audio = group_audio.overlay(audio_part)
                         group_start = len(output) / 1000
@@ -1285,14 +1283,14 @@ class LiveSentenceMixer:
                         previous_was_pause = False
                         continue
                     if video is None:
-                        output += AudioSegment.silent(duration=round(start * 1000), frame_rate=16000)
+                        output += AudioBuffer.silent(duration=round(start * 1000), frame_rate=16000)
                         previous_was_pause = True
                         continue
                     rate, data = video.get_audio_wave()
                     samples = data[round(start * rate):round(end * rate)]
                     if not len(samples):
                         continue
-                    chunk = AudioSegment(samples.tobytes(), sample_width=2, frame_rate=rate, channels=2)
+                    chunk = AudioBuffer(samples, rate)
                     if desired_length is not None and desired_length > 0:
                         chunk = adjust_speed_preserving_pitch(
                             chunk, round(desired_length * 1000), self.ffmpeg
@@ -1303,7 +1301,7 @@ class LiveSentenceMixer:
                     output = output.append(chunk, crossfade=overlap) if overlap else output + chunk
                     previous_was_pause = False
                 result = io.BytesIO()
-                normalize(output).set_frame_rate(44100).export(result, format='wav')
+                normalize_audio(output).set_frame_rate(44100).export(result, format='wav')
                 if with_video:
                     return {'audio': result.getvalue(), 'video': self._render_video(timeline, len(output) / 1000),
                             'text': subtitle_text}
