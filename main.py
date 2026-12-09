@@ -22,6 +22,7 @@ from pathlib import Path
 import pygame
 from pygame._sdl2 import Renderer, Texture, Window
 
+from app_paths import ASSETS_DIR, data_dir, find_executable, logs_dir
 from tunnel_of_doom import play_tunnel_of_doom
 from settings_window import (
     DEFAULT_SETTINGS, create_settings_window, random_delay, idle_delay,
@@ -48,7 +49,7 @@ from sentence_mixer import LiveSentenceMixer, normalize_numbers
 from phoneme_dict import is_spanish_text, sentence_mix_spanish
 from sentence_mixer_passages import compatibility_tts_text, format_subtitle_text, tokenize_variant_text
 from weather_service import WeatherService, weather_failure_message
-from news_service import display_network_name, latest_news
+from news_service import display_network_name, latest_news, list_news_items
 from pizza_challenge import ACTION as PIZZA_ACTION, TITLE as PIZZA_TITLE, create_pizza_window
 from exploding_blocks import ACTION as EXPLODING_BLOCKS_ACTION, TITLE as EXPLODING_BLOCKS_TITLE, create_exploding_blocks_window
 from moving_on_ground import (
@@ -90,7 +91,7 @@ from voice_commands import (
 )
 
 
-ASSETS = Path(__file__).resolve().parent / "assets"
+ASSETS = ASSETS_DIR
 IDLE_VIDEOS = tuple(ASSETS / name for name in (
     "niceplace.avi",
     "mariosize.avi",
@@ -148,7 +149,7 @@ def vocoder_melody_label(path):
 
 def show_uncaught_exception(exc, write_log=True):
     if write_log:
-        log_dir = Path(__file__).resolve().parent / "logs"
+        log_dir = logs_dir()
         stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
         log_path = log_dir / f"genericfailure-{stamp}.log"
         try:
@@ -204,13 +205,7 @@ def show_uncaught_exception(exc, write_log=True):
 
 
 def app_data_dir() -> Path:
-    if sys.platform == "win32":
-        root = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-    elif sys.platform == "darwin":
-        root = Path.home() / "Library" / "Application Support"
-    else:
-        root = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return root / "MarioAssistant"
+    return data_dir()
 
 
 def gamemode_supported():
@@ -364,6 +359,115 @@ def create_sentence_captions(text, size):
             overlay.blit(label, rectangle)
         pages.append(overlay)
     return pages
+
+
+def show_news_articles_menu(QtCore, QtWidgets, network):
+    """Browse RSS article cards and return the article chosen for playback."""
+    dialog = QtWidgets.QDialog()
+    dialog.setWindowTitle(f'News articles — {network}')
+    dialog.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
+    dialog.resize(760, 560)
+    layout = QtWidgets.QVBoxLayout(dialog)
+    controls = QtWidgets.QHBoxLayout()
+    search = QtWidgets.QLineEdit()
+    search.setPlaceholderText('Search articles…')
+    controls.addWidget(search, 1)
+    type_filter = QtWidgets.QComboBox()
+    type_filter.addItems(('All types', 'Articles', 'Broadcasts'))
+    controls.addWidget(type_filter)
+    date_filter = QtWidgets.QComboBox()
+    date_filter.addItems(('Any date', 'Today', 'Last 7 days', 'Last 30 days'))
+    controls.addWidget(date_filter)
+    sort_order = QtWidgets.QComboBox()
+    sort_order.addItems(('Newest first', 'Oldest first', 'Name A–Z', 'Name Z–A'))
+    controls.addWidget(sort_order)
+    layout.addLayout(controls)
+    status = QtWidgets.QLabel('Loading RSS articles…')
+    layout.addWidget(status)
+    cards = QtWidgets.QListWidget()
+    cards.setAlternatingRowColors(True)
+    layout.addWidget(cards, 1)
+    try:
+        articles = list_news_items(network)
+    except Exception as exc:
+        status.setText(f"Couldn't load articles: {exc}")
+        articles = []
+
+    def refresh():
+        query = search.text().casefold().strip()
+        cutoff_days = (None, 1, 7, 30)[date_filter.currentIndex()]
+        cutoff = time.time() - cutoff_days * 86400 if cutoff_days else None
+        values = [item for item in articles if (
+            (not query or query in (item.get('title', '') + ' ' + item.get('description', '')).casefold())
+            and (cutoff is None or item.get('timestamp', 0) >= cutoff)
+            and (type_filter.currentIndex() == 0
+                 or (type_filter.currentIndex() == 1 and item.get('kind') == 'article')
+                 or (type_filter.currentIndex() == 2 and item.get('kind') == 'broadcast'))
+        )]
+        mode = sort_order.currentIndex()
+        if mode == 0:
+            values.sort(key=lambda item: item.get('timestamp', 0), reverse=True)
+        elif mode == 1:
+            values.sort(key=lambda item: item.get('timestamp', 0))
+        elif mode == 2:
+            values.sort(key=lambda item: item.get('title', '').casefold())
+        else:
+            values.sort(key=lambda item: item.get('title', '').casefold(), reverse=True)
+        cards.clear()
+        for item in values:
+            date = datetime.fromtimestamp(item['timestamp']).strftime('%Y-%m-%d') if item.get('timestamp') else 'Unknown date'
+            row = QtWidgets.QListWidgetItem(
+                f"[{item.get('kind', 'article').title()}] {item['title']}  ·  "
+                f"{date}  ·  {item.get('provider', network)}"
+            )
+            row.setData(QtCore.Qt.ItemDataRole.UserRole, item)
+            cards.addItem(row)
+        status.setText(f'{len(values)} item(s)')
+
+    search.textChanged.connect(refresh)
+    type_filter.currentIndexChanged.connect(refresh)
+    date_filter.currentIndexChanged.connect(refresh)
+    sort_order.currentIndexChanged.connect(refresh)
+    refresh()
+    selected = [None]
+
+    def open_details(item):
+        article = item.data(QtCore.Qt.ItemDataRole.UserRole)
+        details = QtWidgets.QDialog(dialog)
+        details.setWindowTitle(article.get('title', 'Article details'))
+        details.resize(620, 420)
+        detail_layout = QtWidgets.QVBoxLayout(details)
+        heading = QtWidgets.QLabel(article.get('title', ''))
+        heading.setWordWrap(True)
+        detail_layout.addWidget(heading)
+        timestamp = article.get('timestamp', 0)
+        date = datetime.fromtimestamp(timestamp).strftime('%Y-%m-%d %H:%M') if timestamp else 'Unknown date'
+        meta = QtWidgets.QLabel(
+            f"Type: {article.get('kind', 'article').title()}\n"
+            f"Date: {date}\nProvider: {article.get('provider', network)}\n"
+            f"Network: {article.get('network', network)}\n"
+            f"Programme: {article.get('show', '—')}"
+        )
+        detail_layout.addWidget(meta)
+        description = QtWidgets.QTextBrowser()
+        description.setPlainText(article.get('description') or 'No description available.')
+        detail_layout.addWidget(description, 1)
+        buttons = QtWidgets.QDialogButtonBox()
+        play = buttons.addButton('Play!', QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        detail_layout.addWidget(buttons)
+        play.clicked.connect(details.accept)
+        buttons.rejected.connect(details.reject)
+        if details.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            selected[0] = article
+            dialog.accept()
+
+    cards.itemClicked.connect(open_details)
+    cancel = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+    cancel.rejected.connect(dialog.reject)
+    layout.addWidget(cancel)
+    dialog.exec()
+    return selected[0]
 
 
 def create_voice_progress_window(QtCore, QtWidgets):
@@ -1205,6 +1309,7 @@ def create_voice_commands_window(QtCore, QtWidgets):
         "Weather: ‘what’s the weather’ or ‘what is the weather’; optionally add ‘current’ before ‘weather’ and ‘right now’ afterward.\n"
         "Wind: ‘what’s the wind’ or ‘what is the wind’; optionally add ‘current’ before ‘wind’ or ‘speed’ after it.\n"
         "News: ‘tell me the latest news from’ followed by a news network or ‘my current location’; optionally add ‘in text’ or ‘in audio’.\n"
+        "News article menu: ‘show news menu for’ followed by a news network.\n"
         "Quench hunger or thirst: ‘quench’ with ‘hunger’ or ‘thirst’ (optionally say ‘Mario’s’).\n"
         "Show this list: ‘voice command’ or ‘voice commands’; optionally add ‘see’ and ‘Mario’s’, then ‘list’, ‘to say’, or ‘to use’."
     )
@@ -1993,11 +2098,11 @@ def main() -> None:
     global PREPARED_GOODBYE_AUDIO, PREPARED_GOODBYE_FIRST, PREPARED_GOODBYE_LAST
     NOTIFICATIONS = DesktopNotifications(QtWidgets)
     goodbye_completed = False
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = find_executable("ffmpeg")
     if ffmpeg is None:
         raise RuntimeError("ffmpeg is required to play the video.")
-    ffprobe = shutil.which('ffprobe')
-    ffplay = shutil.which('ffplay')
+    ffprobe = find_executable('ffprobe')
+    ffplay = find_executable('ffplay')
     save_path = app_data_dir() / SAVE_NAME
     first_run = not has_save_data(save_path)
     try:
@@ -2340,6 +2445,7 @@ def main() -> None:
         news_generation = [0]
         news_audio_sound = [None]
         news_sequence = [None]
+        news_manual_result = [None]
         weather_service = WeatherService(preferences['weather_city'], preferences['weather_country_code'])
         sentence_mix_generation = [0]
         mixed_caption = None
@@ -2461,11 +2567,16 @@ def main() -> None:
 
             def query():
                 try:
-                    result = latest_news(
-                        network, mode, ffmpeg, temp_dir.name,
-                        cancelled=lambda: generation != news_generation[0],
-                        city=city, country=country,
-                    )
+                    result = news_manual_result[0]
+                    news_manual_result[0] = None
+                    if result is None:
+                        result = latest_news(
+                            network, mode, ffmpeg, temp_dir.name,
+                            cancelled=lambda: generation != news_generation[0],
+                            city=city, country=country,
+                        )
+                    elif result.get('kind') == 'broadcast' and not result.get('audio_path'):
+                        result['audio_path'] = result.get('audio_url')
                     if result is not None:
                         news_results.put((generation, result, None, network, mode))
                 except Exception as exc:
@@ -2500,7 +2611,12 @@ def main() -> None:
                             if result is not None:
                                 results.append((str(network), result))
                         except Exception as exc:
-                            print(f'MarioAssistant news watch: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+                            if getattr(exc, 'code', None) != 403:
+                                print(
+                                    f'MarioAssistant news watch: {type(exc).__name__}: {exc}',
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
                     news_watch_results.put((generation, results, None))
                 except Exception as exc:
                     news_watch_results.put((generation, results, exc))
@@ -4048,10 +4164,16 @@ def main() -> None:
                         weather_service = WeatherService(preferences['weather_city'], preferences['weather_country_code'])
                         sentence_mix_generation[0] += 1
                     if name == 'preferred_news_networks':
-                        preferences[name] = list(dict.fromkeys(
-                            str(network).strip() for network in value
-                            if str(network).strip()
-                        )) if isinstance(value, (list, tuple)) else []
+                        normalized_networks = []
+                        seen_networks = set()
+                        if isinstance(value, (list, tuple)):
+                            for network in value:
+                                cleaned = str(network).strip()
+                                key = cleaned.casefold()
+                                if cleaned and key not in seen_networks:
+                                    seen_networks.add(key)
+                                    normalized_networks.append(cleaned)
+                        preferences[name] = normalized_networks
                         news_watch_seen.clear()
                         news_watch_generation[0] += 1
                         next_news_watch_at = time.monotonic() + 2
@@ -4673,6 +4795,14 @@ def main() -> None:
                             )
                             speak_mario_text(ride_text)
                         selected_action = None
+                    elif selected_action is not None and selected_action.startswith("news_menu:"):
+                        network = selected_action.split(":", 1)[1].strip()
+                        article = show_news_articles_menu(QtCore, QtWidgets, network) if network else None
+                        if article is not None:
+                            news_manual_result[0] = article
+                            selected_action = f"news_query:text:{network}"
+                        else:
+                            selected_action = None
                     elif selected_action == "news_menu":
                         dialog = QtWidgets.QDialog()
                         dialog.setWindowTitle("THE NEWWWWSSSWSSSS??!?!?!")
@@ -4696,12 +4826,30 @@ def main() -> None:
                             QtWidgets.QDialogButtonBox.StandardButton.Ok
                             | QtWidgets.QDialogButtonBox.StandardButton.Cancel
                         )
+                        dialog_buttons.button(
+                            QtWidgets.QDialogButtonBox.StandardButton.Ok
+                        ).setText('Play latest!')
                         dialog_layout.addWidget(dialog_buttons)
+                        all_articles = QtWidgets.QPushButton('All articles!')
+                        dialog_layout.addWidget(all_articles)
+                        all_articles.clicked.connect(lambda: dialog.done(2))
                         location_check.toggled.connect(network_input.setDisabled)
                         format_check.toggled.connect(format_combo.setEnabled)
                         dialog_buttons.accepted.connect(dialog.accept)
                         dialog_buttons.rejected.connect(dialog.reject)
-                        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+                        dialog_result = dialog.exec()
+                        if dialog_result == 2:
+                            network = "my current location" if location_check.isChecked() else network_input.text().strip()
+                            if network:
+                                article = show_news_articles_menu(QtCore, QtWidgets, network)
+                                if article is not None:
+                                    news_manual_result[0] = article
+                                    selected_action = f"news_query:text:{network}"
+                                else:
+                                    selected_action = None
+                            else:
+                                selected_action = None
+                        elif dialog_result == QtWidgets.QDialog.DialogCode.Accepted:
                             network = "my current location" if location_check.isChecked() else network_input.text().strip()
                             if network:
                                 mode = format_combo.currentText().lower() if format_check.isChecked() else "auto"
@@ -4720,6 +4868,7 @@ def main() -> None:
                         selected_action in requested_action_names
                         or (selected_action is not None and selected_action.startswith("simon_says:"))
                         or (selected_action is not None and selected_action.startswith("news_query:"))
+                        or (selected_action is not None and selected_action.startswith("news_menu:"))
                         or (selected_action is not None and selected_action.startswith("song_query:"))
                         or (selected_action is not None and selected_action.startswith("cd_track:"))
                         or (selected_action is not None and selected_action.startswith("volume_"))
@@ -5079,6 +5228,7 @@ def main() -> None:
                                 for path in available_vocoder_midis
                             ],
                             reload_vocoder_melodies,
+                            request_news_watch,
                         )
                     settings_sync('sentence_mixer_loaded', sentence_mixer.ready)
                     settings_window.show()
@@ -6553,21 +6703,30 @@ def main() -> None:
                             news_kind = result['kind']
                             news_source = result['network']
                             news_language = result.get('language')
+                            broadcast_name = (
+                                result.get('show') or result.get('title')
+                                if news_kind == 'broadcast' else None
+                            )
                             if result.get('headlines_only'):
                                 introduction = f"Here are the latest headlines from {news_source}."
+                            elif broadcast_name:
+                                introduction = (
+                                    f"Here's the latest news broadcast, {broadcast_name} "
+                                    f"(from {news_source})."
+                                )
                             else:
                                 introduction = f"Here's the latest news {news_kind} from {news_source}."
                             news_sequence[0] = {
                                 'stage': 'intro', 'kind': news_kind,
                                 'text': result.get('text'),
                                 'audio_path': result.get('audio_path'),
+                                'broadcast_name': broadcast_name,
+                                'network': news_source,
                                 'language': news_language,
                             }
-                            if news_language == 'es':
-                                introduction = f"Estas son las últimas noticias de {news_source}."
                             speak_uncached_mario_text(
                                 introduction + " \\pause=500\\",
-                                language=news_language,
+                                language=None,
                             )
 
                 try:
@@ -7121,13 +7280,22 @@ def main() -> None:
                         alert = news_alert_sequence[0]
                         source = alert.get('network', 'your news network')
                         article_kind = alert.get('kind', 'article')
-                        answer = QtWidgets.QMessageBox.question(
-                            window, 'Hey!',
-                            f'{source} has a new {article_kind}! Do you want to hear it?',
-                            QtWidgets.QMessageBox.StandardButton.Yes
-                            | QtWidgets.QMessageBox.StandardButton.No,
-                            QtWidgets.QMessageBox.StandardButton.Yes,
+                        question_box = QtWidgets.QMessageBox()
+                        question_box.setWindowTitle('Hey!')
+                        question_box.setText(
+                            f'{source} has a new {article_kind}! Do you want to hear it?'
                         )
+                        question_box.setStandardButtons(
+                            QtWidgets.QMessageBox.StandardButton.Yes
+                            | QtWidgets.QMessageBox.StandardButton.No
+                        )
+                        question_box.setDefaultButton(
+                            QtWidgets.QMessageBox.StandardButton.Yes
+                        )
+                        question_box.setWindowFlag(
+                            QtCore.Qt.WindowType.WindowStaysOnTopHint, True
+                        )
+                        answer = question_box.exec()
                         news_alert_sequence[0] = None
                         finish_requested_action()
                         automatic_action_current = None

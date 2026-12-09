@@ -6,6 +6,8 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+from news_service import discover_network_capability
+
 DEFAULT_SETTINGS = {
     'chattiness': 5,
     'playfulness': 5,
@@ -63,7 +65,7 @@ def create_settings_window(
         song_extensions=None, streamable_song_extensions=None, clear_cache=None,
         reload_sentence_mixer=None, sentence_mixer_loaded=None,
         gamemode_available=False, vocoder_melodies=None,
-        reload_vocoder_melodies=None):
+        reload_vocoder_melodies=None, check_news_now=None):
     from PySide6 import QtGui
 
     window = QtWidgets.QWidget()
@@ -497,17 +499,83 @@ def create_settings_window(
     configured_news = values.get('preferred_news_networks', [])
     if not isinstance(configured_news, (list, tuple)):
         configured_news = []
-    for network in dict.fromkeys(str(item).strip() for item in configured_news if str(item).strip()):
-        news_networks.addItem(network)
+    seen_news = set()
+    for item in configured_news:
+        network = str(item).strip()
+        key = network.casefold()
+        if network and key not in seen_news:
+            seen_news.add(key)
+            news_networks.addItem(network)
+    capability_colors = {
+        'websub': '#00a000',
+        'webhook': '#00cfc0',
+        'push': '#9b59ff',
+        'poll': '#ff8c00',
+        'missing': '#ff4040',
+    }
+
+    class CapabilityBridge(QtCore.QObject):
+        updated = QtCore.Signal(object, str)
+
+    capability_bridge = CapabilityBridge()
+
+    def mark_network_capability(item, capability):
+        color = capability_colors.get(capability)
+        if color:
+            item.setForeground(QtGui.QColor(color))
+        item.setToolTip({
+            'websub': 'WebSub hub discovered (push requires a reachable callback).',
+            'webhook': 'Webhook endpoint discovered (push requires a reachable callback).',
+            'push': 'Push-style feed discovered.',
+            'missing': 'No usable RSS/feed endpoint was found.',
+            'poll': 'No push transport advertised; Mario will use conditional polling.',
+        }.get(capability, 'Checking news update transport…'))
+
+    capability_bridge.updated.connect(mark_network_capability)
+
+    def probe_network(item):
+        network = item.text()
+        def worker():
+            try:
+                capability = discover_network_capability(network)
+            except Exception as exc:
+                print(
+                    f'MarioAssistant news capability probe failed for {network!r}: '
+                    f'{type(exc).__name__}: {exc}',
+                    flush=True,
+                )
+                capability = 'missing'
+            capability_bridge.updated.emit(item, capability)
+        threading.Thread(target=worker, daemon=True).start()
+
+    for row in range(news_networks.count()):
+        item = news_networks.item(row)
+        mark_network_capability(item, 'poll')
+        probe_network(item)
     news_form.addRow('Preferred news networks', news_networks)
     news_buttons = QtWidgets.QWidget()
     news_button_layout = QtWidgets.QHBoxLayout(news_buttons)
     news_button_layout.setContentsMargins(0, 0, 0, 0)
     add_news = QtWidgets.QPushButton('Add network…')
     remove_news = QtWidgets.QPushButton('Remove selected')
+    check_news = QtWidgets.QPushButton('Check now')
     news_button_layout.addWidget(add_news)
     news_button_layout.addWidget(remove_news)
+    news_button_layout.addWidget(check_news)
     news_form.addRow(news_buttons)
+
+    def check_news_now_clicked():
+        if check_news_now is None:
+            return
+        check_news.setEnabled(False)
+        check_news.setText('Checking…')
+        try:
+            check_news_now()
+        finally:
+            check_news.setEnabled(True)
+            check_news.setText('Check now')
+
+    check_news.clicked.connect(check_news_now_clicked)
 
     def save_news_networks():
         changed('preferred_news_networks', [
@@ -521,6 +589,9 @@ def create_settings_window(
         value = value.strip()
         if accepted and value and not any(news_networks.item(row).text().casefold() == value.casefold() for row in range(news_networks.count())):
             news_networks.addItem(value)
+            item = news_networks.item(news_networks.count() - 1)
+            mark_network_capability(item, 'poll')
+            probe_network(item)
             save_news_networks()
 
     def remove_news_network():

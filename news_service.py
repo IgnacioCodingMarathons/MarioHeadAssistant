@@ -3,14 +3,15 @@ import hashlib
 import html
 import json
 import re
-import subprocess
-import tempfile
 import unicodedata
 import urllib.parse
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
+
+from app_paths import cache_dir
 
 
 NETWORK_NAMES = (
@@ -37,7 +38,54 @@ PUBLISHER_FEEDS = {
 }
 
 
-def display_network_name(requested, source=''):
+def discover_network_capability(network, timeout=6):
+    """Return the best available update transport for a news network.
+
+    This only discovers publisher-advertised transports.  A desktop client
+    can use WebSub/webhooks only when it has a reachable callback endpoint;
+    callers must still fall back to conditional polling otherwise.
+    """
+    name = str(network or '').strip()
+    if not name:
+        return 'missing'
+    publisher = PUBLISHER_FEEDS.get(display_network_name(name))
+    if publisher:
+        urls = [publisher]
+    else:
+        params = {'q': f'{name} news', 'hl': 'en', 'gl': 'US', 'ceid': 'US:en'}
+        urls = ['https://news.google.com/rss/search?' + urllib.parse.urlencode(params)]
+    request_headers = {
+        'User-Agent': 'MarioAssistant/1.0 (+news capability discovery)',
+        'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
+    }
+    for url in urls:
+        try:
+            request = urllib.request.Request(url, headers=request_headers)
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                headers = {str(key).casefold(): str(value or '')
+                           for key, value in response.headers.items()}
+                link = headers.get('link', '').casefold()
+                content_type = headers.get('content-type', '').casefold()
+                if ('rel="hub"' in link or 'rel=hub' in link
+                        or 'x-websub-hub' in headers):
+                    return 'websub'
+                if ('rel="webhook"' in link or 'rel=webhook' in link
+                        or 'x-webhook' in headers):
+                    return 'webhook'
+                if ('text/event-stream' in content_type
+                        or 'rel="eventsource"' in link
+                        or 'x-eventsource' in headers):
+                    return 'push'
+                return 'poll'
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 410):
+                return 'missing'
+        except (OSError, ValueError, UnicodeError):
+            continue
+    return 'missing'
+
+
+def display_network_name(requested, source='', *, preserve_requested=False):
     if str(requested).casefold() in ('my current location', 'current location'):
         return 'your current location'
     for candidate in (source, requested):
@@ -48,7 +96,8 @@ def display_network_name(requested, source=''):
                 return display
         if candidate is source and value:
             return value
-    return str(requested).strip().title()
+    value = str(requested).strip()
+    return value if preserve_requested else value.title()
 
 
 class ArticleText(HTMLParser):
@@ -178,7 +227,7 @@ def _news_pause_tags(text):
 
 
 def _news_cache_dir():
-    path = Path(tempfile.gettempdir()) / 'marioassistant' / 'news'
+    path = cache_dir() / 'news'
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -249,7 +298,15 @@ def _article_text(item, dispatcher, parser, title):
 
 def _get(url, timeout=12, limit=12_000_000, publisher_page=False):
     request = urllib.request.Request(
-        url, headers={'User-Agent': 'MarioAssistant/1.0', 'Accept': '*/*'}
+        url,
+        headers={
+            'User-Agent': (
+                'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                '(KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+            ),
+            'Accept': 'application/rss+xml, application/xml, text/xml, application/json, */*',
+            'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
+        },
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         if publisher_page and urllib.parse.urlsplit(response.geturl()).hostname in (
@@ -442,7 +499,12 @@ def _latest_broadcast(network, local_country=''):
         _, news_term = _news_language(local_country)
         params.update(term=f'{network} {news_term}', country=local_country, media='podcast')
     query = urllib.parse.urlencode(params)
-    results = json.loads(_get('https://itunes.apple.com/search?' + query).decode('utf-8'))
+    try:
+        results = json.loads(_get('https://itunes.apple.com/search?' + query).decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            return None
+        raise
     feeds = []
     for result in results.get('results', []):
         feed_url = result.get('feedUrl')
@@ -468,10 +530,84 @@ def _latest_broadcast(network, local_country=''):
     if not candidates:
         return None
     show_name, item = max(candidates, key=lambda pair: pair[1]['timestamp'])
-    dispatcher = display_network_name(network, show_name)
+    dispatcher = display_network_name(network, preserve_requested=True)
     return {'kind': 'broadcast', 'network': dispatcher, 'title': item['title'],
             'timestamp': item['timestamp'], 'audio_url': item['audio'],
             'show': show_name}
+
+
+def _article_card(item, source_name):
+    title = _plain_text(item.get('title', ''))
+    if not title:
+        return None
+    description = _plain_text(item.get('description', ''))
+    text = f'{title}. {description}' if description else title
+    return {
+        'kind': 'article', 'network': source_name, 'title': title,
+        'description': description, 'text': _news_pause_tags(text),
+        'provider': item.get('source') or source_name,
+        'timestamp': item.get('timestamp', 0), 'link': item.get('link', ''),
+    }
+
+
+def _broadcast_card(item, show, provider, source_name):
+    title = _plain_text(item.get('title', ''))
+    if not title or not item.get('audio'):
+        return None
+    description = _plain_text(item.get('description', ''))
+    return {
+        'kind': 'broadcast', 'network': source_name, 'title': title,
+        'show': show, 'description': description,
+        'text': _news_pause_tags(description or title), 'provider': provider,
+        'timestamp': item.get('timestamp', 0), 'audio_url': item['audio'],
+        'link': item.get('link', ''),
+    }
+
+
+def list_news_items(network, *, city='', country=''):
+    """Return article and broadcast cards from the requested news feeds."""
+    name = str(network or '').strip()
+    if not name:
+        raise ValueError('A news network is required')
+    is_location = name.casefold() in ('my current location', 'current location')
+    if is_location:
+        name, country = _location(city, country)
+    region = country.upper() if country else 'US'
+    language, news_term = _news_language(region) if is_location else ('en', 'news')
+    feed_url = PUBLISHER_FEEDS.get(display_network_name(name))
+    if not feed_url:
+        params = {'q': f'{name} {news_term}', 'hl': language,
+                  'gl': region, 'ceid': f'{region}:{language}'}
+        feed_url = 'https://news.google.com/rss/search?' + urllib.parse.urlencode(params)
+    items = _feed_items(feed_url)
+    if not is_location:
+        matching = [item for item in items if not item['source']
+                    or name.casefold() in item['source'].casefold()]
+        if matching:
+            items = matching
+    source_name = display_network_name(name, preserve_requested=True)
+    cards = [card for item in items
+             if (card := _article_card(item, source_name)) is not None]
+    try:
+        params = {'term': f'{name} news', 'entity': 'podcast', 'limit': 15}
+        results = json.loads(_get(
+            'https://itunes.apple.com/search?' + urllib.parse.urlencode(params)
+        ).decode('utf-8'))
+        for result in results.get('results', []):
+            feed_url = result.get('feedUrl')
+            show = result.get('collectionName') or result.get('trackName') or ''
+            provider = result.get('artistName') or source_name
+            if not feed_url:
+                continue
+            for item in _feed_items(feed_url):
+                if not item.get('audio') or not item.get('title'):
+                    continue
+                card = _broadcast_card(item, show, provider, source_name)
+                if card is not None:
+                    cards.append(card)
+    except Exception:
+        pass
+    return cards
 
 
 def latest_news(network, mode, ffmpeg, temporary_folder, cancelled=None, *, city='', country=''):
@@ -512,6 +648,7 @@ def latest_news(network, mode, ffmpeg, temporary_folder, cancelled=None, *, city
         not item.get('headlines_only', False), item['timestamp'],
     ))
     if selected['kind'] == 'broadcast':
+        selected['network'] = display_network_name(network, preserve_requested=True)
         key = _cache_key('broadcast', selected['network'], selected['title'], timestamp=selected.get('timestamp', 0), audio_url=selected.get('audio_url', ''))
         metadata_path = cache_dir / f'broadcast-{key}.json'
         cached = _read_cache(metadata_path)
@@ -519,13 +656,22 @@ def latest_news(network, mode, ffmpeg, temporary_folder, cancelled=None, *, city
         original = cache_dir / original_name if original_name else None
         if cached and original is not None and original.exists():
             selected = cached
+            selected['network'] = display_network_name(network, preserve_requested=True)
             selected['audio_path'] = str(original)
             selected['cached'] = True
             if country:
                 selected['country'] = country
             return selected
         request = urllib.request.Request(
-            selected['audio_url'], headers={'User-Agent': 'MarioAssistant/1.0', 'Accept': '*/*'}
+            selected['audio_url'],
+            headers={
+                'User-Agent': (
+                    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                    '(KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+                ),
+                'Accept': '*/*',
+                'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
+            },
         )
         with urllib.request.urlopen(request, timeout=20) as response:
             content_type = response.headers.get_content_type() if response.headers else ''

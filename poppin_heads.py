@@ -13,6 +13,8 @@ import traceback
 import zlib
 from pathlib import Path
 
+from app_paths import cache_dir, logs_dir
+
 
 ACTION = 'poppin_heads'
 TITLE = "Mario's Poppin' Some Heads!"
@@ -329,7 +331,7 @@ class UrsinaPoppinWindow:
         if self.process is None or self.process.poll() is not None:
             self.completion_handled = False
             self.starting_coins = max(0, int(self.get_coins() if self.get_coins else 0))
-            log_path = Path(__file__).resolve().parent / 'logs' / 'poppinheads-runtime.log'
+            log_path = logs_dir() / 'poppinheads-runtime.log'
             log_path.parent.mkdir(parents=True, exist_ok=True)
             self.log_handle = log_path.open('a', encoding='utf-8', buffering=1)
             vocoder_midi = self.get_vocoder_midi() if self.get_vocoder_midi else None
@@ -504,7 +506,7 @@ void main() {
     color = vec4(rgb, 1.0);
 }
 '''
-    shader_cache_dir = Path('/tmp/marioassistant/poppin/shaders')
+    shader_cache_dir = cache_dir() / 'poppin' / 'shaders'
     shader_cache_dir.mkdir(parents=True, exist_ok=True)
     shader_hash = hashlib.sha256(framebuffer_fragment.encode('utf-8')).hexdigest()[:24]
     shader_cache_path = shader_cache_dir / f'framebuffer_corruption_{shader_hash}.glsl'
@@ -577,7 +579,7 @@ void main() {
     pong_variant_index = 0
     effect_channels = []
     rate_sound_cache = {}
-    rate_cache_dir = Path('/tmp/marioassistant/poppin/spedup')
+    rate_cache_dir = cache_dir() / 'poppin' / 'spedup'
     announcement_queue = []
     announcement_channel = None
     sabotage_channel = None

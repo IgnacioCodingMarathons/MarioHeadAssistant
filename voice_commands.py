@@ -767,6 +767,10 @@ def interpret_voice_command(transcript):
         network = news.group(1).strip()
         mode = news.group(2) or "auto"
         return f"news_query:{mode}:{network}" if network else None
+    news_menu = re.fullmatch(r"show news menu for (.+)", text)
+    if news_menu is not None:
+        network = news_menu.group(1).strip()
+        return f"news_menu:{network}" if network else None
     if any(contains(phrase) for phrase in (
         "i didn't say your name",
         "i didnt say your name",
